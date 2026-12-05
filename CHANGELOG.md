@@ -1,5 +1,21 @@
 # Changelog — Prompt a Porter
 
+## v0.8.59 — Punti di rinforzo (2026-12-05)
+
+> Release di manutenzione senza novità visibili. Chiude un advisory critico nel server MCP, 9 advisory negli strumenti che costruiscono il sito e 3 tra app e server di sync. Il registro dei modelli sale a 63 voci e le dipendenze vengono aggiornate.
+
+### Sicurezza
+
+- **Server MCP** (#765): cross-spawn 7.1.2 chiude GHSA-ghv9-86vm-4v8m, un advisory critico di command injection su Windows quando si lanciano file batch. Il pacchetto arriva dall'SDK MCP; aggiornarlo non ha richiesto override né cambi alle dipendenze dichiarate.
+- **Sito** (#766): il sito di documentazione passa a vite 6.4.6 ed esbuild 0.25.12 e chiude 9 advisory del server di sviluppo, tra cui uno «high» su launch-editor. Per chi legge il sito non cambia nulla: è statico e le pagine pubblicate sono identiche.
+- **Server di sync** (#756): gorilla/websocket torna a generare la maschera dei frame WebSocket con un generatore crittografico (`crypto/rand`) invece di `math/rand` (GO-2026-6278).
+- **App** (#758): url 2.5.9 e cookie 0.18.3 chiudono RUSTSEC-2026-0592 e RUSTSEC-2026-0594.
+
+### Manutenzione
+
+- **Nuovi modelli AI selezionabili** (#755, #764): il registro sale a 63 modelli, tra cui Gemini 4 Neon, GPT-6.2 Astra e Sol e le varianti «healthcare» di GPT-6, 6.1 e 6.2. GPT-4.1 nano è uscito dal listino: resta disponibile, marcato come obsoleto.
+- Aggiornamenti di routine delle dipendenze (Dependabot, #750–#753, #759–#763): Tauri 2.12.7, svelte 5.59, vite 8.4, editor CodeMirror (view 6.44), dompurify 3.5, marked 18.3, driver.js 1.14 per la guida interattiva, rusqlite 0.43 (SQLCipher invariato), zip 9.8.2; per la CLI modernc.org/sqlite 1.63.
+
 ## v0.8.58 — Il colletto si ripiega (2026-11-22)
 
 > L'intestazione sopra l'editor si può comprimere, così chi scrive prompt lunghi ha più spazio. Il server MCP chiude 7 advisory sulle sue dipendenze HTTP, il registro dei modelli sale a 56 voci e le dipendenze dell'app, del server di sync e della CLI vengono aggiornate.
