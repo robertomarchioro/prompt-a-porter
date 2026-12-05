@@ -1,12 +1,16 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { Badge, Toast } from "$lib/components";
   import { estraiSegnaposti, compila, contaCompilati } from "$lib/template";
   import {
+    EVENTO_CARICAMENTO_TERMINATO,
     rigaMotivo,
+    rilanciaRicercaDopoCaricamento,
     titoloNonDisponibile,
     tooltipNonCaricato,
+    type CaricamentoTerminato,
   } from "./embeddings-stato-logic";
   import {
     contieneImport,
@@ -128,6 +132,36 @@
         if (modalita === "ricerca") {
           inputRicerca?.focus();
         }
+      }
+    }).then((u) => {
+      if (annullato) {
+        u();
+      } else {
+        unlisten = u;
+      }
+    });
+    return () => {
+      annullato = true;
+      unlisten?.();
+    };
+  });
+
+  // #767: a fine caricamento del modello in background la ricerca a schermo
+  // (ripiegata sul testuale con «si sta preparando») si rilancia da sola,
+  // senza aspettare il prossimo tasto. Stesso schema `annullato` del
+  // listener sopra per la registrazione asincrona.
+  $effect(() => {
+    let unlisten: (() => void) | undefined;
+    let annullato = false;
+    listen<CaricamentoTerminato>(EVENTO_CARICAMENTO_TERMINATO, () => {
+      const rilancia = rilanciaRicercaDopoCaricamento({
+        usaIbrida,
+        modelloNonDisponibile: modelloSemanticoNonDisponibile,
+        query,
+      });
+      if (rilancia) {
+        clearTimeout(timeoutRicerca);
+        void cerca(query);
       }
     }).then((u) => {
       if (annullato) {

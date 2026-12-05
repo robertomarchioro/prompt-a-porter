@@ -132,7 +132,9 @@ semantica non disponibile».
 Prima di caricare il modello nell'app, il client lo prova in un processo
 separato, una volta sola per versione, e lo fa in background: nei primi
 istanti, mentre il modello si prepara, la ricerca è solo testuale e il messaggio
-dice «si sta preparando». Se la prova fallisce, l'esito viene ricordato: la
+dice «si sta preparando». Appena il modello è pronto la palette rifà da sola la
+ricerca che hai scritto, senza che tu debba digitare altro; lo stato in
+**Impostazioni** si aggiorna anche se la finestra è aperta. Se la prova fallisce, l'esito viene ricordato: la
 ricerca non ritenta a ogni parola che scrivi e non rallenta. I fallimenti certi
 (CPU non compatibile, errore del modello, chiusura improvvisa) restano ricordati
 fino a un aggiornamento dell'app o a **Riprova**; un'attesa scaduta o un
