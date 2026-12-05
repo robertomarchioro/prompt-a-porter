@@ -19,6 +19,7 @@
   import { onMount, onDestroy, untrack } from "svelte";
   import { eseguiInstallaAggiornamento } from "./installa-aggiornamento-logic";
   import {
+    EVENTO_CARICAMENTO_TERMINATO,
     eseguiRipara,
     eseguiRiprova,
     formattaProgresso,
@@ -854,6 +855,8 @@
   );
   let embProgressDownload = $state<ProgressDownload | null>(null);
   let embUnlistenDownload: UnlistenFn | null = null;
+  let embUnlistenCaricamento: UnlistenFn | null = null;
+  let modaleDistrutta = false;
 
   let auditCleanupGiorni = $state(365);
   let auditExportInCorso = $state(false);
@@ -1274,6 +1277,22 @@
     }
   }
 
+  /**
+   * #767: a fine caricamento in background lo stato cambia («Caricato» o
+   * «Fallito») senza che l'utente faccia nulla: lo rileggiamo. Se c'è
+   * un'operazione in corso ci pensa lei a rileggerlo; l'eventuale errore
+   * mostrato resta, perché questa rilettura non è una nuova operazione.
+   */
+  async function aggiornaEmbStatusDaEvento(): Promise<void> {
+    if (embOpInCorso !== "") return;
+    try {
+      embStatus = await invoke<StatoEmbeddings>("embeddings_status");
+    } catch (e) {
+      // Resta lo stato precedente: la prossima apertura lo rilegge.
+      console.error("[impostazioni] embeddings_status dopo il caricamento", e);
+    }
+  }
+
   async function scaricaModello(): Promise<void> {
     embErrore = "";
     embOpInCorso = "download";
@@ -1521,11 +1540,23 @@
       }>("embeddings:download:progress", (e) => {
         embProgressDownload = e.payload;
       });
+      const unlistenCaricamento = await listen(EVENTO_CARICAMENTO_TERMINATO, () => {
+        void aggiornaEmbStatusDaEvento();
+      });
+      // Registrazione asincrona: se la modale è già chiusa, niente orfani.
+      if (modaleDistrutta) {
+        embUnlistenDownload?.();
+        unlistenCaricamento();
+      } else {
+        embUnlistenCaricamento = unlistenCaricamento;
+      }
     })();
   });
 
   onDestroy(() => {
+    modaleDistrutta = true;
     embUnlistenDownload?.();
+    embUnlistenCaricamento?.();
   });
 
   async function cambiaPassword(): Promise<void> {

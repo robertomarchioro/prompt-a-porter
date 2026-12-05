@@ -45,6 +45,36 @@ export interface ProgressDownload {
   totale_file?: number;
 }
 
+/**
+ * Evento emesso dal backend a fine caricamento in background del modello,
+ * riuscito o no (`EVENTO_CARICAMENTO_TERMINATO` in embeddings_stato.rs).
+ */
+export const EVENTO_CARICAMENTO_TERMINATO = "embeddings:caricamento:terminato";
+
+/** Payload di {@link EVENTO_CARICAMENTO_TERMINATO}. */
+export interface CaricamentoTerminato {
+  caricato: boolean;
+}
+
+/** Stato della palette che decide se rilanciare la ricerca. */
+export interface StatoRicercaPalette {
+  /** L'ultima ricerca è passata da `prompt_cerca_ibrida`. */
+  usaIbrida: boolean;
+  /** Quella ricerca ha ripiegato sul testuale (modello non pronto). */
+  modelloNonDisponibile: boolean;
+  query: string;
+}
+
+/**
+ * A fine caricamento la palette rilancia la ricerca solo se sta mostrando
+ * il ripiego testuale di una ricerca ibrida: così passa ai risultati
+ * semantici, o al motivo del guasto se il caricamento è fallito. Negli
+ * altri casi i risultati a schermo restano validi e non vanno rimescolati.
+ */
+export function rilanciaRicercaDopoCaricamento(s: StatoRicercaPalette): boolean {
+  return s.usaIbrida && s.modelloNonDisponibile && s.query.trim().length > 0;
+}
+
 const TITOLO_NON_DISPONIBILE = "Modello di ricerca semantica non disponibile";
 
 /** Titolo mostrato dalla palette quando il modello non è disponibile. */
