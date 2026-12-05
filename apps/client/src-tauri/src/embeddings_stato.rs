@@ -622,13 +622,34 @@ impl Drop for ResetBg<'_> {
     }
 }
 
+/// Evento emesso a fine caricamento in background, riuscito o no: la palette
+/// rilancia la ricerca in corso (passa da «si sta preparando» al modello, o
+/// al motivo del guasto) e le Impostazioni rileggono lo stato.
+pub const EVENTO_CARICAMENTO_TERMINATO: &str = "embeddings:caricamento:terminato";
+
+/// Payload di [`EVENTO_CARICAMENTO_TERMINATO`].
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CaricamentoTerminato {
+    /// `true` se il modello è caricato e la ricerca semantica è pronta.
+    pub caricato: bool,
+}
+
 /// Corpo del thread in background: l'intero flusso, poi libera il flag.
-pub fn esegui_caricamento_bg(rt_state: &EmbeddingsState, data_dir: &Path) {
+/// Ritorna l'esito da notificare al frontend. Il flag è già libero quando
+/// la funzione ritorna, così chi reagisce all'evento può ripartire subito.
+pub fn esegui_caricamento_bg(rt_state: &EmbeddingsState, data_dir: &Path) -> CaricamentoTerminato {
     let _reset = ResetBg(rt_state);
-    match assicura_caricata(rt_state, data_dir, false) {
-        Ok(_) => log::info!("embeddings: caricamento in background terminato"),
-        Err(e) => log::info!("embeddings: caricamento in background non riuscito: {e}"),
-    }
+    let caricato = match assicura_caricata(rt_state, data_dir, false) {
+        Ok(_) => {
+            log::info!("embeddings: caricamento in background terminato");
+            true
+        }
+        Err(e) => {
+            log::info!("embeddings: caricamento in background non riuscito: {e}");
+            false
+        }
+    };
+    CaricamentoTerminato { caricato }
 }
 
 /// Installa il modo di lanciare il caricamento in background (da `run()`,
@@ -1393,8 +1414,9 @@ mod test {
         assert!(assicura_senza_bloccare(&rt, dir.path()).is_err());
         assert!(rt.bg_in_corso.load(Ordering::SeqCst));
 
-        esegui_caricamento_bg(&rt, dir.path());
+        let esito = esegui_caricamento_bg(&rt, dir.path());
 
+        assert!(!esito.caricato, "sonda disattivata nei test: esito non riuscito");
         assert!(!rt.bg_in_corso.load(Ordering::SeqCst), "flag liberato");
         assert!(fallimento_corrente(&rt, dir.path()).is_some());
         assert!(fallimento_attivo(dir.path()).is_none(), "errore del genitore: non persistito");

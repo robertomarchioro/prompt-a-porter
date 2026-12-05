@@ -485,7 +485,14 @@ pub fn run() {
                     std::thread::spawn(move || {
                         let vault = handle.state::<vault::VaultState>();
                         let rt_state = handle.state::<embeddings::EmbeddingsState>();
-                        embeddings_stato::esegui_caricamento_bg(&rt_state, vault.data_dir());
+                        let esito =
+                            embeddings_stato::esegui_caricamento_bg(&rt_state, vault.data_dir());
+                        // Dopo il return il flag `bg_in_corso` è già libero.
+                        if let Err(e) = handle
+                            .emit(embeddings_stato::EVENTO_CARICAMENTO_TERMINATO, esito)
+                        {
+                            log::warn!("embeddings: evento di fine caricamento non inviato: {e}");
+                        }
                     });
                 });
             }

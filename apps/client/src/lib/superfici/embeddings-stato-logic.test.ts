@@ -15,6 +15,7 @@ import {
   mostraErroreOperazione,
   mostraRipara,
   rigaMotivo,
+  rilanciaRicercaDopoCaricamento,
   titoloNonDisponibile,
   tooltipNonCaricato,
   type StatoEmbeddings,
@@ -208,5 +209,38 @@ describe("formattaQuando", () => {
 
   it("restituisce il testo grezzo se non è una data", () => {
     expect(formattaQuando("non-una-data")).toBe("non-una-data");
+  });
+});
+
+describe("rilanciaRicercaDopoCaricamento", () => {
+  const inPreparazione = {
+    usaIbrida: true,
+    modelloNonDisponibile: true,
+    query: "riassunto",
+  };
+
+  it("rilancia la ricerca ibrida ripiegata sul testuale", () => {
+    expect(rilanciaRicercaDopoCaricamento(inPreparazione)).toBe(true);
+  });
+
+  it("non rilancia se la ricerca ibrida aveva già il modello", () => {
+    expect(
+      rilanciaRicercaDopoCaricamento({
+        ...inPreparazione,
+        modelloNonDisponibile: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("non rilancia una ricerca solo testuale (semantica spenta o query vuota)", () => {
+    expect(
+      rilanciaRicercaDopoCaricamento({ ...inPreparazione, usaIbrida: false }),
+    ).toBe(false);
+  });
+
+  it("non rilancia con la query vuota o di soli spazi", () => {
+    expect(
+      rilanciaRicercaDopoCaricamento({ ...inPreparazione, query: "   " }),
+    ).toBe(false);
   });
 });
