@@ -228,7 +228,7 @@ fn iso_mtime(meta: &fs::Metadata) -> String {
 
 /// Formato ISO 8601 UTC senza dipendenze esterne. Algoritmo civil-from-days
 /// di Hinnant (2013). Accurato per date 1970-9999.
-fn format_iso_utc(secs: i64) -> String {
+pub(crate) fn format_iso_utc(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let time_of_day = secs.rem_euclid(86_400);
     let h = time_of_day / 3600;

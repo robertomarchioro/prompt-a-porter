@@ -70,6 +70,10 @@ pub struct RispostaRicercaIbrida {
     /// ricaricabile. Il frontend usa questo campo per mostrare un messaggio
     /// distinto da "nessun risultato" (vedi CommandPalette.svelte).
     pub modello_disponibile: bool,
+    /// #767: perché il modello non è disponibile (es. «La CPU non supporta
+    /// le istruzioni richieste dal modello»). `None` se disponibile. Il
+    /// frontend lo mostra al posto di un generico «non disponibile».
+    pub motivo_non_disponibile: Option<String>,
 }
 
 fn sanitizza_fts(query: &str) -> String {
@@ -134,10 +138,39 @@ pub(crate) fn valuta_disponibilita_modello(esito: Result<bool, PapErrore>) -> bo
     match esito {
         Ok(_) => true,
         Err(e) => {
-            log::warn!("Ricerca semantica degradata a FTS5-only: {e}");
+            segnala_degradazione(&e.to_string());
             false
         }
     }
+}
+
+/// Ultimo motivo di degradazione già scritto nel log a livello `warn`.
+static ULTIMA_DEGRADAZIONE_LOGGATA: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// #767: con il fallimento persistito ogni ricerca della palette ripete lo
+/// stesso motivo. Il `warn` si scrive solo quando il motivo cambia; le
+/// ripetizioni vanno a `debug`, così il log non si riempie a ogni tasto.
+fn segnala_degradazione(motivo: &str) {
+    segnala_degradazione_con(&ULTIMA_DEGRADAZIONE_LOGGATA, motivo);
+}
+
+/// Cuore di `segnala_degradazione`, con il registro dell'ultimo motivo
+/// passato dal chiamante (i test usano uno proprio: nessuno stato globale).
+fn segnala_degradazione_con(registro: &std::sync::Mutex<Option<String>>, motivo: &str) {
+    let mut ultimo = registro.lock().unwrap_or_else(|p| p.into_inner());
+    if ultimo.as_deref() == Some(motivo) {
+        log::debug!("Ricerca semantica degradata a FTS5-only: {motivo}");
+    } else {
+        log::warn!("Ricerca semantica degradata a FTS5-only: {motivo}");
+        *ultimo = Some(motivo.to_string());
+    }
+}
+
+/// Come `valuta_disponibilita_modello`, ma restituisce anche il motivo
+/// leggibile quando il modello non è disponibile (#767).
+pub(crate) fn valuta_modello(esito: Result<bool, PapErrore>) -> (bool, Option<String>) {
+    let motivo = esito.as_ref().err().map(|e| e.to_string());
+    (valuta_disponibilita_modello(esito), motivo)
 }
 
 /// Top-K prompt id più vicini all'embedding query in vec0, ordinati per
@@ -150,34 +183,34 @@ pub(crate) fn valuta_disponibilita_modello(esito: Result<bool, PapErrore>) -> bo
 /// ricerca lessicale resta funzionante via FTS5, ma il chiamante riceve un
 /// segnale esplicito (fix #582) invece di un semplice "zero risultati".
 ///
-/// Ritorna `(id_prompt_semantici, modello_disponibile)`.
+/// Ritorna `(id_prompt_semantici, modello_disponibile, motivo_non_disponibile)`.
 fn cerca_semantica(
     conn: &Connection,
     vault_state: &crate::vault::VaultState,
     rt_state: &EmbeddingsState,
     query: &str,
     k: usize,
-) -> Result<(Vec<String>, bool), PapErrore> {
+) -> Result<(Vec<String>, bool, Option<String>), PapErrore> {
     // Fix #582: l'errore di riload NON viene più scartato con `let _ = ...`.
     // Prima di questo fix era impossibile, dal solo comportamento
     // dell'utente (zero risultati semantici) o dal log, capire se la causa
     // era "nessuna corrispondenza" o "il modello non è caricato" — la ricerca
     // ibrida degradava a FTS5-only senza lasciare traccia.
-    let modello_disponibile =
-        valuta_disponibilita_modello(assicura_session_caricata(rt_state, vault_state));
+    let (modello_disponibile, motivo) =
+        valuta_modello(assicura_session_caricata(rt_state, vault_state));
 
     if !modello_disponibile {
-        return Ok((vec![], false));
+        return Ok((vec![], false, motivo));
     }
 
     let Some(query_emb) = compute_embedding_opt(rt_state, query)? else {
         // Non dovrebbe accadere (la Session è appena stata assicurata
         // caricata sopra), ma se succede trattiamolo comunque come "modello
         // non disponibile" per coerenza col segnale esposto al chiamante.
-        return Ok((vec![], false));
+        return Ok((vec![], false, Some("Il modello non è caricato.".into())));
     };
     let nearest = search_nearest(conn, &query_emb, k)?;
-    Ok((nearest.into_iter().map(|(id, _dist)| id).collect(), true))
+    Ok((nearest.into_iter().map(|(id, _dist)| id).collect(), true, None))
 }
 
 /// Reciprocal Rank Fusion pesata.
@@ -278,17 +311,17 @@ pub fn prompt_cerca_ibrida(
             // ricaricabile risulterebbe `modello_disponibile: false` solo
             // perché la query era vuota — incoerente col comportamento a
             // query non vuota.
+            let (modello_disponibile, motivo_non_disponibile) =
+                valuta_modello(assicura_session_caricata(&rt_state, state.inner()));
             return Ok(RispostaRicercaIbrida {
                 risultati: vec![],
-                modello_disponibile: valuta_disponibilita_modello(assicura_session_caricata(
-                    &rt_state,
-                    state.inner(),
-                )),
+                modello_disponibile,
+                motivo_non_disponibile,
             });
         }
 
         let lex_ids = cerca_lessicale(conn, q, POOL_SIZE)?;
-        let (sem_ids, modello_disponibile) =
+        let (sem_ids, modello_disponibile, motivo_non_disponibile) =
             cerca_semantica(conn, state.inner(), &rt_state, q, POOL_SIZE)?;
 
         let fused = rrf_fuse(&lex_ids, &sem_ids, alpha, K_RRF);
@@ -315,6 +348,7 @@ pub fn prompt_cerca_ibrida(
         Ok(RispostaRicercaIbrida {
             risultati,
             modello_disponibile,
+            motivo_non_disponibile,
         })
     })
 }
@@ -438,8 +472,12 @@ mod test {
         let vault_state = crate::vault::VaultState::new(dir.path().to_path_buf());
         let rt_state = EmbeddingsState::new(); // session = None
 
-        let (ids, modello_disponibile) =
+        let (ids, modello_disponibile, motivo) =
             cerca_semantica(&conn, &vault_state, &rt_state, "qualunque query", 10).unwrap();
+        assert!(
+            motivo.as_deref().is_some_and(|m| m.contains("Modello non scaricato")),
+            "il motivo deve dire perché il modello non c'è: {motivo:?}"
+        );
         assert!(
             ids.is_empty(),
             "senza Session, cerca_semantica ritorna vec vuoto, no errore"
@@ -503,5 +541,50 @@ mod test {
                 "l'errore deve finire nel log invece di essere scartato in silenzio: {corpi:?}"
             );
         });
+    }
+
+    // ─── motivo_non_disponibile (#767) ───
+
+    #[test]
+    fn valuta_modello_ramo_positivo_nessun_motivo() {
+        assert_eq!(valuta_modello(Ok(true)), (true, None));
+        assert_eq!(valuta_modello(Ok(false)), (true, None));
+    }
+
+    #[test]
+    fn valuta_modello_ramo_negativo_riporta_il_motivo() {
+        let esito = Err(PapErrore::Generico("La CPU non supporta AVX (test-motivo)".into()));
+        let (disponibile, motivo) = valuta_modello(esito);
+        assert!(!disponibile);
+        assert_eq!(motivo.as_deref(), Some("La CPU non supporta AVX (test-motivo)"));
+    }
+
+    #[test]
+    fn degradazione_ripetuta_logga_warn_una_volta_poi_debug() {
+        testing_logger::setup();
+        let motivo = "motivo ripetuto (test-dedup)";
+        let registro = std::sync::Mutex::new(None);
+        for _ in 0..3 {
+            segnala_degradazione_con(&registro, motivo);
+        }
+        testing_logger::validate(|righe| {
+            let warn = righe
+                .iter()
+                .filter(|r| r.level == log::Level::Warn && r.body.contains(motivo))
+                .count();
+            assert_eq!(warn, 1, "stesso motivo: un solo warn, il resto a debug");
+        });
+    }
+
+    #[test]
+    fn risposta_serializza_motivo_in_snake_case() {
+        let r = RispostaRicercaIbrida {
+            risultati: vec![],
+            modello_disponibile: false,
+            motivo_non_disponibile: Some("perché".into()),
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["motivo_non_disponibile"], "perché");
+        assert_eq!(v["modello_disponibile"], false);
     }
 }

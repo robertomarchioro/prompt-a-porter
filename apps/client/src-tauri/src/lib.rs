@@ -14,6 +14,8 @@ pub mod debug_log;
 pub mod editor;
 pub mod embeddings;
 pub mod embeddings_backfill;
+pub mod embeddings_sonda;
+pub mod embeddings_stato;
 pub mod embeddings_store;
 pub mod errore;
 pub mod fork;
@@ -468,6 +470,23 @@ pub fn run() {
             app.manage(vault::VaultState::new(data_dir.clone()));
             app.manage(preferenze::PreferenzeState::new(data_dir.clone()));
             app.manage(embeddings::EmbeddingsState::new());
+            // #767: una sentinella rimasta = il caricamento precedente è crashato.
+            embeddings_stato::riconcilia_all_avvio(&data_dir);
+            // #767: le ricerche non caricano mai il modello da sole sul
+            // proprio thread: chiedono questo lanciatore, che esegue sonda +
+            // caricamento su un thread in background.
+            {
+                let handle = app.handle().clone();
+                let rt_state = app.state::<embeddings::EmbeddingsState>();
+                embeddings_stato::imposta_avvio_bg(&rt_state, move || {
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        let vault = handle.state::<vault::VaultState>();
+                        let rt_state = handle.state::<embeddings::EmbeddingsState>();
+                        embeddings_stato::esegui_caricamento_bg(&rt_state, vault.data_dir());
+                    });
+                });
+            }
 
             // ── Menu contestuale del tray ──
 
@@ -614,7 +633,7 @@ pub fn run() {
             // così l'utente trova solo l'icona nel tray (la finestra è solo
             // nascosta, non distrutta → l'app resta viva). Click sull'icona
             // o item "Mostra libreria" la riportano in primo piano.
-            if std::env::args().any(|arg| arg == "--minimized") {
+            if std::env::args_os().any(|arg| arg == "--minimized") {
                 if let Some(finestra) = app.get_webview_window("libreria") {
                     let _ = finestra.hide();
                 }
@@ -673,6 +692,7 @@ pub fn run() {
             embeddings::embeddings_status,
             embeddings::embeddings_download,
             embeddings::embeddings_init,
+            embeddings::embeddings_riprova,
             embeddings::embeddings_compute,
             embeddings_backfill::embeddings_backfill,
             tags_suggest::tags_suggest,
@@ -733,8 +753,17 @@ pub fn run() {
             registra_hotkey,
             app_is_portable,
         ])
-        .run(tauri::generate_context!())
-        .expect("Errore durante l'avvio di Prompt a Porter");
+        .build(tauri::generate_context!())
+        .expect("Errore durante l'avvio di Prompt a Porter")
+        .run(|app_handle, evento| {
+            // #767: un'uscita ordinaria durante il caricamento del modello
+            // non deve lasciare la sentinella (sarebbe scambiata per un crash).
+            if let tauri::RunEvent::Exit = evento {
+                if let Some(vault) = app_handle.try_state::<vault::VaultState>() {
+                    embeddings_stato::rimuovi_sentinella_in_uscita(vault.data_dir());
+                }
+            }
+        });
 }
 
 #[cfg(test)]

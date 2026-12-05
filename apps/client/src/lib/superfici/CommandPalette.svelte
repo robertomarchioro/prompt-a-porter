@@ -4,6 +4,11 @@
   import { Badge, Toast } from "$lib/components";
   import { estraiSegnaposti, compila, contaCompilati } from "$lib/template";
   import {
+    rigaMotivo,
+    titoloNonDisponibile,
+    tooltipNonCaricato,
+  } from "./embeddings-stato-logic";
+  import {
     contieneImport,
     espandiImportConToken,
   } from "$lib/util/palette-espansione";
@@ -35,6 +40,8 @@
   interface RispostaRicercaIbrida {
     risultati: RisultatoIbrido[];
     modello_disponibile: boolean;
+    /// #767: perché il modello non è disponibile (null se lo è).
+    motivo_non_disponibile: string | null;
   }
 
   interface Preferenze {
@@ -64,6 +71,9 @@
   /// così l'utente non deve aprire Impostazioni per capire perché la
   /// ricerca semantica non sta contribuendo.
   let modelloSemanticoNonDisponibile = $state(false);
+  /// #767: motivo leggibile dell'indisponibilità (CPU non supportata,
+  /// chiusura durante il caricamento, …), mostrato al posto del generico.
+  let motivoNonDisponibile = $state<string | null>(null);
   let modalita = $state<"ricerca" | "compila">("ricerca");
   let promptSelezionato = $state<PromptRisultato | null>(null);
   let valoriSegnaposti = $state<Record<string, string>>({});
@@ -168,6 +178,7 @@
         usaIbrida = true;
         qualcheMatchSem = risposta.risultati.some((r) => r.rank_sem !== null);
         modelloSemanticoNonDisponibile = !risposta.modello_disponibile;
+        motivoNonDisponibile = risposta.motivo_non_disponibile ?? null;
       } else {
         risultati = await invoke<PromptRisultato[]>("prompt_cerca", {
           query: q,
@@ -175,6 +186,7 @@
         usaIbrida = false;
         qualcheMatchSem = false;
         modelloSemanticoNonDisponibile = false;
+        motivoNonDisponibile = null;
       }
       indiceSelezionato = 0;
       vaultChiuso = false;
@@ -184,6 +196,7 @@
       usaIbrida = false;
       qualcheMatchSem = false;
       modelloSemanticoNonDisponibile = false;
+      motivoNonDisponibile = null;
     }
   }
 
@@ -395,7 +408,7 @@
              visibile anche quando ci sono comunque risultati lessicali. -->
         <span
           class="palette-badge-sem palette-badge-sem--non-disponibile"
-          title="Ricerca semantica abilitata ma il modello non è caricato: risultati solo testuali (FTS5)"
+          title={tooltipNonCaricato(motivoNonDisponibile)}
           >🔎 non caricato</span
         >
       {/if}
@@ -412,7 +425,12 @@
             <!-- Fix #582: distinto da "Nessun risultato" — qui la ricerca
                  lessicale FTS5 non ha trovato nulla E il modello semantico
                  non è caricato, quindi non ha nemmeno potuto contribuire. -->
-            <p class="muted">Modello di ricerca semantica non disponibile</p>
+            <p class="muted">{titoloNonDisponibile()}</p>
+            {#if rigaMotivo(motivoNonDisponibile)}
+              <p class="subtle" style="font-size: var(--fs-xs)">
+                {rigaMotivo(motivoNonDisponibile)}
+              </p>
+            {/if}
             <p class="subtle" style="font-size: var(--fs-xs)">
               La ricerca ha usato solo il testo esatto (FTS5). Scarica o
               inizializza il modello da Impostazioni → Ricerca &amp; Embeddings

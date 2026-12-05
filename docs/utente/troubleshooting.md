@@ -149,6 +149,21 @@ Può presentarsi su vault molto grandi. PaP è testato fino a ~10 000 prompt: se
 
 Per collezioni oltre i 50 000 prompt: apri un'issue e raccontaci il tuo caso — il design attuale non è ottimizzato per quel volume, e ci interessa capire chi ci arriva.
 
+## Ricerca semantica
+
+### La Command Palette dice «Modello di ricerca semantica non disponibile»
+
+La ricerca è passata alla sola ricerca testuale, e sotto il messaggio trovi una riga **Motivo** che spiega perché. Le cause più frequenti:
+
+- **«La CPU non supporta le istruzioni richieste dal modello (ad esempio AVX)»**: il processore è troppo vecchio, o la macchina virtuale non espone tutte le sue funzioni. Su quel computer la ricerca semantica non si può usare; la ricerca testuale continua a funzionare.
+- **Su Windows, un errore sul caricamento della libreria o un codice che parla di una libreria mancante**: installa il *Microsoft Visual C++ Redistributable 2015-2022 x64* dal sito Microsoft, poi riprova.
+- **«L'app si è chiusa durante il caricamento del modello»**: al caricamento precedente l'app si è chiusa all'improvviso. Il client non riprova da solo; premi **Riprova** quando vuoi.
+- **«Il caricamento del modello non è terminato entro 90 secondi»**: di solito un antivirus o un computer molto carico. Chiudi gli altri programmi pesanti e riprova.
+
+Per vedere il messaggio completo, apri **Impostazioni → Ricerca & Embeddings**, premi **Dettagli** e, dopo aver corretto la causa, **Riprova**. Se il problema resta, abilita i log dettagliati (vedi sotto) e allega il file alla segnalazione insieme al testo dei **Dettagli**.
+
+Maggiori informazioni in [`ricerca-semantica.md`](./ricerca-semantica.md).
+
 ## Sync (server team)
 
 ### Sync non si connette al server
