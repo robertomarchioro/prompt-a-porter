@@ -8,9 +8,12 @@
 
 import { describe, it, expect, vi } from "vitest";
 import {
+  eseguiRipara,
   eseguiRiprova,
+  formattaProgresso,
   formattaQuando,
   mostraErroreOperazione,
+  mostraRipara,
   rigaMotivo,
   titoloNonDisponibile,
   tooltipNonCaricato,
@@ -110,6 +113,89 @@ describe("mostraErroreOperazione", () => {
         size_mb: 118,
       }),
     ).toBe(true);
+  });
+});
+
+describe("mostraRipara", () => {
+  it("mostra «Ripara» solo per un fallimento marcato riparabile", () => {
+    expect(mostraRipara({ ...fallito, riparabile: true })).toBe(true);
+  });
+
+  it("non lo mostra per un fallimento non riparabile o da backend vecchio", () => {
+    expect(mostraRipara({ ...fallito, riparabile: false })).toBe(false);
+    expect(mostraRipara(fallito)).toBe(false);
+  });
+
+  it("non lo mostra negli altri stati né senza stato", () => {
+    expect(mostraRipara(caricato)).toBe(false);
+    expect(mostraRipara(null)).toBe(false);
+  });
+});
+
+describe("eseguiRipara", () => {
+  it("ritorna il nuovo stato quando la riparazione riesce", async () => {
+    const invoke = vi.fn().mockResolvedValue(caricato);
+
+    const esito = await eseguiRipara(invoke);
+
+    expect(esito).toEqual({ kind: "ok", stato: caricato });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("ritorna lo stato fallito (non un errore) se il caricamento fallisce ancora", async () => {
+    const invoke = vi.fn().mockResolvedValue(fallito);
+
+    expect(await eseguiRipara(invoke)).toEqual({ kind: "ok", stato: fallito });
+  });
+
+  it("trasforma un rifiuto (spazio insufficiente, comando occupato) in un errore leggibile", async () => {
+    const invoke = vi
+      .fn()
+      .mockRejectedValue(
+        "Spazio su disco insufficiente: servono circa 300 MB liberi nella cartella dei dati dell'app.",
+      );
+
+    const esito = await eseguiRipara(invoke);
+
+    expect(esito).toEqual({
+      kind: "errore",
+      messaggio:
+        "Spazio su disco insufficiente: servono circa 300 MB liberi nella cartella dei dati dell'app.",
+    });
+  });
+
+  it("toglie il prefisso «Error: » dei rifiuti con Error", async () => {
+    const invoke = vi.fn().mockRejectedValue(new Error("Caricamento in corso"));
+
+    expect(await eseguiRipara(invoke)).toEqual({
+      kind: "errore",
+      messaggio: "Caricamento in corso",
+    });
+  });
+});
+
+describe("formattaProgresso", () => {
+  it("mostra file, posizione e MB su totale", () => {
+    const testo = formattaProgresso({
+      file: "model.onnx",
+      bytes: 12.3 * 1024 * 1024,
+      total: 118.3 * 1024 * 1024,
+      indice_file: 1,
+      totale_file: 2,
+    });
+
+    expect(testo).toContain("model.onnx (1/2)");
+    expect(testo).toMatch(/12,3 \/ 118,3 MB$/);
+  });
+
+  it("senza totale noto mostra solo i MB scaricati, senza posizione se manca", () => {
+    const testo = formattaProgresso({
+      file: "tokenizer.json",
+      bytes: 2 * 1024 * 1024,
+      total: null,
+    });
+
+    expect(testo).toBe("tokenizer.json: 2,0 MB");
   });
 });
 

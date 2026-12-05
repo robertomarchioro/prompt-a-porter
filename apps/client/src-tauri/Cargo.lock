@@ -3257,6 +3257,7 @@ dependencies = [
  "argon2",
  "criterion",
  "flate2",
+ "libc",
  "libloading 0.9.1",
  "log",
  "ndarray",
@@ -3284,6 +3285,7 @@ dependencies = [
  "tokenizers",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]

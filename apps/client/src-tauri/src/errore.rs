@@ -27,6 +27,11 @@ pub enum PapErrore {
     /// Errore di validazione/dominio business (es. nome cartella vuoto,
     /// destinazione non valida, etc.).
     Generico(String),
+    /// #767: verifica di integrità SHA-256 fallita su un file della cache del
+    /// modello (corrotto o sostituito). È l'unico errore che «Ripara» sa
+    /// risolvere (riscarica i file): la classificazione è strutturale, non
+    /// dipende dal testo del messaggio.
+    Integrita(String),
     /// Fix #456: l'utente ha tentato di salvare una API key di un provider
     /// AI mentre il vault corrente NON è cifrato. Le API key non devono mai
     /// essere persistite in chiaro su disco: l'utente deve prima cifrare
@@ -64,7 +69,7 @@ impl fmt::Display for PapErrore {
                 "Errore interno: il generatore di entropia del sistema operativo \
                 non è disponibile. Se il problema persiste, riavvia l'applicazione."
             ),
-            Self::Generico(msg) => write!(f, "{msg}"),
+            Self::Generico(msg) | Self::Integrita(msg) => write!(f, "{msg}"),
             Self::VaultNonCifrato => write!(
                 f,
                 "Il vault non è cifrato: cifra il vault per poter salvare le API key dei provider AI."

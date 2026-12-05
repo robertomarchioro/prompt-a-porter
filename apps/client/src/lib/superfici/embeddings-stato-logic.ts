@@ -23,6 +23,11 @@ export type StatoEmbeddings =
       dettaglio: string | null;
       /** ISO 8601 UTC. */
       quando: string;
+      /**
+       * Il guasto è di integrità dei file in cache: «Ripara» li riscarica.
+       * Backend vecchi non inviano il campo: vale `false`.
+       */
+      riparabile?: boolean;
     };
 
 export type EsitoRiprova =
@@ -30,6 +35,15 @@ export type EsitoRiprova =
   | { kind: "errore"; messaggio: string };
 
 export type InvokeRiprova = () => Promise<StatoEmbeddings>;
+
+/** Avanzamento del download (evento `embeddings:download:progress`). */
+export interface ProgressDownload {
+  file: string;
+  bytes: number;
+  total: number | null;
+  indice_file?: number;
+  totale_file?: number;
+}
 
 const TITOLO_NON_DISPONIBILE = "Modello di ricerca semantica non disponibile";
 
@@ -72,11 +86,53 @@ export function mostraErroreOperazione(stato: StatoEmbeddings | null): boolean {
   return stato?.stato !== "fallito";
 }
 
-/** Esegue «Riprova». Non rifiuta mai: l'errore diventa `{ kind: "errore" }`. */
-export async function eseguiRiprova(invoke: InvokeRiprova): Promise<EsitoRiprova> {
+/**
+ * «Ripara» si offre solo quando il guasto è di integrità dei file in cache
+ * (campo `riparabile` dal backend); «Riprova» resta sempre disponibile.
+ */
+export function mostraRipara(stato: StatoEmbeddings | null): boolean {
+  return stato?.stato === "fallito" && stato.riparabile === true;
+}
+
+/**
+ * Esegue un'operazione che ritorna il nuovo stato («Riprova», «Ripara»).
+ * Non rifiuta mai: l'errore diventa `{ kind: "errore" }`.
+ */
+export async function eseguiOperazioneStato(
+  invoke: InvokeRiprova,
+): Promise<EsitoRiprova> {
   try {
     return { kind: "ok", stato: await invoke() };
   } catch (e) {
     return { kind: "errore", messaggio: String(e).replace(/^Error: /, "") };
   }
+}
+
+/** Esegue «Riprova». Non rifiuta mai: l'errore diventa `{ kind: "errore" }`. */
+export const eseguiRiprova = eseguiOperazioneStato;
+
+/** Esegue «Ripara». Non rifiuta mai: l'errore diventa `{ kind: "errore" }`. */
+export const eseguiRipara = eseguiOperazioneStato;
+
+const BYTE_PER_MB = 1024 * 1024;
+
+function mb(byte: number): string {
+  return (byte / BYTE_PER_MB).toLocaleString("it-IT", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+}
+
+/**
+ * Riga di avanzamento, es. «model.onnx (1/2): 12,3 / 118,3 MB».
+ * Senza totale noto mostra solo i MB scaricati.
+ */
+export function formattaProgresso(p: ProgressDownload): string {
+  const posizione =
+    p.indice_file && p.totale_file ? ` (${p.indice_file}/${p.totale_file})` : "";
+  const quantita =
+    p.total && p.total > 0
+      ? `${mb(p.bytes)} / ${mb(p.total)} MB`
+      : `${mb(p.bytes)} MB`;
+  return `${p.file}${posizione}: ${quantita}`;
 }

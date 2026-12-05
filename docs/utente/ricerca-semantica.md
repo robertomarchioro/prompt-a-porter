@@ -33,7 +33,8 @@ un modello. Si abilita una volta sola:
    impostazioni avanzate).
 2. Nella sezione dello stato del modello, premi **Scarica modello**: il
    client scarica il modello di embedding (~118 MB) e il runtime necessario
-   a eseguirlo, mostrando l'avanzamento in byte.
+   a eseguirlo, mostrando l'avanzamento in megabyte. Il download avviene in
+   background: l'app resta utilizzabile mentre scarica.
 3. A download completato premi **Inizializza**: il modello viene caricato
    in memoria e diventa pronto all'uso.
 4. Abilita la spunta **Ricerca semantica abilitata**. Da questo momento la
@@ -152,7 +153,7 @@ I motivi più comuni sono questi:
 - **Il caricamento non è terminato in tempo** (90 secondi), per esempio perché
   l'antivirus sta scansionando i file del modello.
 - **I file del modello risultano danneggiati.** La verifica di integrità li
-  rifiuta.
+  rifiuta. In questo caso compare il pulsante **Ripara** (vedi sotto).
 
 Per vedere il motivo completo apri **Impostazioni → Ricerca & Embeddings**:
 sotto lo stato compare il messaggio e, premendo **Dettagli**, le informazioni
@@ -161,6 +162,37 @@ causa (hai installato il runtime, hai chiuso un programma che pesava sul
 computer), premi **Riprova**: il client rifà la prova da capo e ti mostra il
 nuovo esito. Anche un nuovo download del modello, o un aggiornamento dell'app,
 cancella il vecchio esito e rifà la prova.
+
+### Riparare i file danneggiati
+
+Se un file del modello si rovina sul disco (un'interruzione durante il
+download, un disco con errori, un antivirus che interviene), la verifica di
+integrità lo rifiuta a ogni avvio e riprovare non serve: il file resta lo
+stesso. Quando il client riconosce questo caso, accanto a **Riprova** compare
+**Ripara**.
+
+**Ripara** controlla uno per uno i file del modello e del suo runtime,
+riscarica **solo quelli mancanti o danneggiati** (non gli ~118 MB che sono
+già a posto) e poi rifà la prova di caricamento. Mostra l'avanzamento mentre
+scarica e, se tutto va bene, il modello torna disponibile senza che tu debba
+cancellare nulla a mano. Non puoi avviarlo mentre un altro download o un
+caricamento sono in corso: aspetta qualche istante e riprova.
+
+Anche **Scarica modello** si comporta così: i file già presenti vengono
+controllati, e uno danneggiato viene riscaricato invece di essere dato per
+buono.
+
+### Download e spazio su disco
+
+Prima di scaricare, il client controlla che nel disco che ospita i dati
+dell'app ci sia abbastanza spazio libero (il necessario più un margine). Se
+non basta, si ferma prima di scrivere qualsiasi cosa e ti dice quanto
+spazio serve, per esempio «Spazio su disco insufficiente: servono circa 275 MB
+liberi nella cartella dei dati dell'app». Libera spazio e riprova.
+
+Se la connessione cade o il server risponde con un errore momentaneo, il
+client ritenta automaticamente una volta dopo qualche secondo prima di
+mostrarti un errore.
 
 ## Limiti noti
 
