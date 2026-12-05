@@ -22,6 +22,9 @@
   "pnpm": {
     "neverBuiltDependencies": [
       "better-sqlite3"
-    ]
+    ],
+    "overrides": {
+      "vitepress>vite": "^6.4.6"
+    }
   }
 }
