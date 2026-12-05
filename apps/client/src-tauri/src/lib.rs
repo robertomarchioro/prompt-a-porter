@@ -13,7 +13,9 @@ pub mod commenti;
 pub mod debug_log;
 pub mod editor;
 pub mod embeddings;
+pub mod embeddings_archivio;
 pub mod embeddings_backfill;
+pub mod embeddings_download;
 pub mod embeddings_sonda;
 pub mod embeddings_stato;
 pub mod embeddings_store;
@@ -693,6 +695,7 @@ pub fn run() {
             embeddings::embeddings_download,
             embeddings::embeddings_init,
             embeddings::embeddings_riprova,
+            embeddings::embeddings_ripara,
             embeddings::embeddings_compute,
             embeddings_backfill::embeddings_backfill,
             tags_suggest::tags_suggest,

@@ -20,7 +20,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::TryLockError;
+use std::sync::{MutexGuard, TryLockError};
 
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +74,11 @@ pub enum EsitoSalvato {
         motivo: String,
         dettaglio: Option<String>,
         quando: String,
+        /// Il guasto è un problema di integrità dei file in cache: «Ripara»
+        /// li riscarica. Assente nei file di stato scritti prima di questo
+        /// campo: vale `false`.
+        #[serde(default)]
+        riparabile: bool,
     },
 }
 
@@ -90,6 +95,8 @@ pub struct InfoFallimento {
     pub motivo: String,
     pub dettaglio: Option<String>,
     pub quando: String,
+    /// Vedi `EsitoSalvato::Fallito::riparabile`.
+    pub riparabile: bool,
 }
 
 // ─────────── Registro su disco ───────────
@@ -170,8 +177,8 @@ pub fn sonda_valida(data_dir: &Path) -> bool {
 /// Fallimento persistito e ancora valido (chiave corrente), se c'è.
 pub fn fallimento_attivo(data_dir: &Path) -> Option<InfoFallimento> {
     match record_valido(data_dir)?.esito {
-        EsitoSalvato::Fallito { motivo, dettaglio, quando } => {
-            Some(InfoFallimento { motivo, dettaglio, quando })
+        EsitoSalvato::Fallito { motivo, dettaglio, quando, riparabile } => {
+            Some(InfoFallimento { motivo, dettaglio, quando, riparabile })
         }
         EsitoSalvato::Ok { .. } => None,
     }
@@ -212,6 +219,7 @@ fn registra_fallito(data_dir: &Path, motivo: String, dettaglio: Option<String>) 
     let record = RecordStato {
         chiave: ChiaveStato::corrente(),
         esito: EsitoSalvato::Fallito {
+            riparabile: embeddings::e_errore_integrita(&motivo),
             motivo: motivo.clone(),
             dettaglio,
             quando: ora_iso_utc(),
@@ -236,6 +244,7 @@ fn registra_fallito_sessione(
         .fallimento_sessione
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(InfoFallimento {
+        riparabile: embeddings::e_errore_integrita(&motivo),
         motivo: motivo.clone(),
         dettaglio,
         quando: ora_iso_utc(),
@@ -258,6 +267,14 @@ fn azzera_fallimenti(rt_state: &EmbeddingsState, data_dir: &Path) {
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = None;
     cancella_record(data_dir);
+}
+
+/// Dopo una riparazione dei file: azzera fallimenti di sessione, esito
+/// persistito (anche un OK: gli artefatti sono cambiati, la sonda si rifà) e
+/// sentinella.
+pub(crate) fn azzera_per_ripristino(rt_state: &EmbeddingsState, data_dir: &Path) {
+    azzera_fallimenti(rt_state, data_dir);
+    let _ = fs::remove_file(percorso_sentinella(data_dir));
 }
 
 /// Azzera i fallimenti (di sessione e persistito) se ce n'è uno; un OK della
@@ -390,13 +407,13 @@ pub(crate) struct PassiCaricamento<'a> {
     pub carica: &'a dyn Fn(CreaGuardia<'_>) -> Result<(), PapErrore>,
 }
 
-/// Flusso reale (bloccante). `azzera`: «Riprova» — scarta fallimenti e
-/// sentinella prima.
-pub(crate) fn assicura_caricata(
+/// Esegue `f` con i passi REALI (sonda in processo figlio, caricamento
+/// in-process con sentinella stretta). Unico punto che li costruisce.
+fn con_passi_reali<R>(
     rt_state: &EmbeddingsState,
     data_dir: &Path,
-    azzera: bool,
-) -> Result<bool, PapErrore> {
+    f: impl FnOnce(&PassiCaricamento<'_>) -> R,
+) -> R {
     let sonda = || crate::embeddings_sonda::sonda_reale(data_dir);
     let carica = |crea_guardia: CreaGuardia<'_>| {
         let preparato = embeddings::prepara_caricamento(data_dir)?;
@@ -406,12 +423,19 @@ pub(crate) fn assicura_caricata(
         embeddings::installa_modello(rt_state, modello);
         Ok(())
     };
-    assicura_caricata_con(
-        rt_state,
-        data_dir,
-        azzera,
-        &PassiCaricamento { sonda: &sonda, carica: &carica },
-    )
+    f(&PassiCaricamento { sonda: &sonda, carica: &carica })
+}
+
+/// Flusso reale (bloccante). `azzera`: «Riprova» — scarta fallimenti e
+/// sentinella prima.
+pub(crate) fn assicura_caricata(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+    azzera: bool,
+) -> Result<bool, PapErrore> {
+    con_passi_reali(rt_state, data_dir, |passi| {
+        assicura_caricata_con(rt_state, data_dir, azzera, passi)
+    })
 }
 
 fn errore_da_fallimento(f: &InfoFallimento) -> PapErrore {
@@ -448,6 +472,41 @@ pub(crate) fn assicura_caricata_con(
             ))
         }
     };
+    carica_col_turno(rt_state, data_dir, azzera, passi)
+}
+
+/// Prende il turno del flusso (download, «Ripara», «Riprova», caricamento)
+/// senza attendere. Se un altro lavoro è in corso rifiuta con un messaggio
+/// chiaro, invece di mettersi in coda.
+pub(crate) fn prendi_turno(rt_state: &EmbeddingsState) -> Result<MutexGuard<'_, ()>, PapErrore> {
+    match rt_state.flusso.try_lock() {
+        Ok(turno) => Ok(turno),
+        Err(TryLockError::Poisoned(p)) => Ok(p.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(PapErrore::Generico(
+            "Caricamento del modello in corso: riprova tra qualche istante.".into(),
+        )),
+    }
+}
+
+/// Come `assicura_caricata` per il chiamante che HA GIÀ il turno (la
+/// riparazione scarica e poi carica senza lasciarlo: nessuna finestra in cui
+/// un caricamento in background possa inserirsi).
+pub(crate) fn assicura_caricata_col_turno(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+    azzera: bool,
+) -> Result<bool, PapErrore> {
+    embeddings::controlla_presenza_su_disco(data_dir)?;
+    con_passi_reali(rt_state, data_dir, |passi| carica_col_turno(rt_state, data_dir, azzera, passi))
+}
+
+/// Corpo del flusso, col turno già in mano.
+fn carica_col_turno(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+    azzera: bool,
+    passi: &PassiCaricamento<'_>,
+) -> Result<bool, PapErrore> {
     // Ricontrollo col turno in mano: un altro thread può aver finito nel frattempo.
     if embeddings::session_caricata(rt_state) {
         return Ok(false);
@@ -721,6 +780,7 @@ mod test {
                     motivo: "vecchio".into(),
                     dettaglio: None,
                     quando: "2026-01-01T00:00:00Z".into(),
+                    riparabile: false,
                 },
             };
             scrivi_record(dir.path(), &fallito).unwrap();
@@ -1073,6 +1133,87 @@ mod test {
         assert_eq!(e.to_string(), MOTIVO_CHIUSURA_DURANTE_CARICAMENTO);
         assert_eq!(carichi.load(Ordering::SeqCst), 0, "non si ricarica da soli");
         assert!(!percorso_sentinella(dir.path()).exists());
+    }
+
+    #[test]
+    fn fallimento_di_integrita_e_marcato_riparabile_altri_no_sia_su_disco_sia_di_sessione() {
+        let dir = data_dir_con_modello();
+        let rt = EmbeddingsState::new();
+        let integrita = embeddings::errore_integrita("model.onnx", "/x", 1, "aa", "bb").to_string();
+
+        let _ = registra_fallito(dir.path(), integrita.clone(), None);
+        assert!(fallimento_attivo(dir.path()).unwrap().riparabile);
+        let _ = registra_fallito(dir.path(), "La CPU non supporta le istruzioni.".into(), None);
+        assert!(!fallimento_attivo(dir.path()).unwrap().riparabile);
+
+        let _ = registra_fallito_sessione(&rt, integrita, None);
+        assert!(fallimento_corrente(&rt, dir.path()).unwrap().riparabile);
+        let _ = registra_fallito_sessione(&rt, "timeout".into(), None);
+        assert!(!fallimento_corrente(&rt, dir.path()).unwrap().riparabile);
+    }
+
+    #[test]
+    fn registro_senza_il_campo_riparabile_si_legge_ancora_come_non_riparabile() {
+        let dir = data_dir_con_modello();
+        let chiave = serde_json::to_value(ChiaveStato::corrente()).unwrap();
+        // File scritto da una versione precedente: nessun campo `riparabile`.
+        let vecchio = serde_json::json!({
+            "chiave": chiave,
+            "esito": "fallito",
+            "motivo": "vecchio motivo",
+            "dettaglio": null,
+            "quando": "2026-12-01T10:00:00Z",
+        });
+        let percorso = percorso_record(dir.path());
+        fs::create_dir_all(percorso.parent().unwrap()).unwrap();
+        fs::write(&percorso, serde_json::to_vec(&vecchio).unwrap()).unwrap();
+
+        let f = fallimento_attivo(dir.path()).expect("il vecchio file deve ancora deserializzare");
+
+        assert_eq!(f.motivo, "vecchio motivo");
+        assert!(!f.riparabile);
+    }
+
+    #[test]
+    fn registro_roundtrip_conserva_riparabile() {
+        let dir = data_dir_con_modello();
+        let record = RecordStato {
+            chiave: ChiaveStato::corrente(),
+            esito: EsitoSalvato::Fallito {
+                motivo: "m".into(),
+                dettaglio: None,
+                quando: "q".into(),
+                riparabile: true,
+            },
+        };
+        scrivi_record(dir.path(), &record).unwrap();
+        assert_eq!(leggi_record(dir.path()), Some(record));
+    }
+
+    #[test]
+    fn azzera_per_ripristino_toglie_fallimenti_ok_e_sentinella() {
+        let dir = data_dir_con_modello();
+        let rt = EmbeddingsState::new();
+        registra_ok(dir.path());
+        let _ = registra_fallito_sessione(&rt, "g".into(), None);
+        std::mem::forget(Sentinella::crea(dir.path()).unwrap());
+
+        azzera_per_ripristino(&rt, dir.path());
+
+        assert!(fallimento_corrente(&rt, dir.path()).is_none());
+        assert!(!sonda_valida(dir.path()), "anche l'OK: gli artefatti sono cambiati");
+        assert!(!percorso_sentinella(dir.path()).exists());
+    }
+
+    #[test]
+    fn prendi_turno_rifiuta_se_occupato_e_si_rilascia_al_drop() {
+        let rt = EmbeddingsState::new();
+        {
+            let _t = prendi_turno(&rt).unwrap();
+            let err = prendi_turno(&rt).unwrap_err().to_string();
+            assert_eq!(err, "Caricamento del modello in corso: riprova tra qualche istante.");
+        }
+        assert!(prendi_turno(&rt).is_ok());
     }
 
     #[test]

@@ -19,9 +19,13 @@
   import { onMount, onDestroy, untrack } from "svelte";
   import { eseguiInstallaAggiornamento } from "./installa-aggiornamento-logic";
   import {
+    eseguiRipara,
     eseguiRiprova,
+    formattaProgresso,
     formattaQuando,
     mostraErroreOperazione,
+    mostraRipara,
+    type ProgressDownload,
     type StatoEmbeddings,
   } from "./embeddings-stato-logic";
   import {
@@ -845,12 +849,10 @@
   let prefsFull = $state<PreferenzeFull | null>(null);
   let embStatus = $state<StatoEmbeddings | null>(null);
   let embErrore = $state("");
-  let embOpInCorso = $state<"" | "download" | "init" | "riprova">("");
-  let embProgressDownload = $state<{
-    file: string;
-    bytes: number;
-    total: number | null;
-  } | null>(null);
+  let embOpInCorso = $state<"" | "download" | "init" | "riprova" | "ripara">(
+    "",
+  );
+  let embProgressDownload = $state<ProgressDownload | null>(null);
   let embUnlistenDownload: UnlistenFn | null = null;
 
   let auditCleanupGiorni = $state(365);
@@ -1319,6 +1321,24 @@
       embErrore = esito.messaggio;
     }
     embOpInCorso = "";
+  }
+
+  /// #767: «Ripara» — il backend verifica ogni file della cache, riscarica
+  /// solo quelli mancanti o danneggiati (con avanzamento) e rifà il caricamento.
+  async function riparaModello(): Promise<void> {
+    embErrore = "";
+    embOpInCorso = "ripara";
+    embProgressDownload = null;
+    const esito = await eseguiRipara(() =>
+      invoke<StatoEmbeddings>("embeddings_ripara"),
+    );
+    if (esito.kind === "ok") {
+      embStatus = esito.stato;
+    } else {
+      embErrore = esito.messaggio;
+    }
+    embOpInCorso = "";
+    embProgressDownload = null;
   }
 
   async function aggiornaAlpha(nuovo: number): Promise<void> {
@@ -2270,9 +2290,11 @@
         <h3>Ricerca &amp; Embeddings</h3>
         {#if embStatus === null && !embErrore}
           <p class="hint">Caricamento stato modello…</p>
-        {:else if embErrore}
-          <p class="msg-err">{embErrore}</p>
-        {:else if embStatus}
+        {:else}
+          {#if embErrore}
+            <p class="msg-err">{embErrore}</p>
+          {/if}
+          {#if embStatus}
           <div class="campo">
             <span class="campo-label">Stato modello (MiniLM)</span>
             {#if embStatus.stato === "non_scaricato"}
@@ -2291,11 +2313,7 @@
                   : "Scarica modello"}
               </button>
               {#if embProgressDownload}
-                <p class="hint">
-                  {embProgressDownload.file}:
-                  {embProgressDownload.bytes} /
-                  {embProgressDownload.total ?? "?"} byte
-                </p>
+                <p class="hint">{formattaProgresso(embProgressDownload)}</p>
               {/if}
             {:else if embStatus.stato === "pronto"}
               <p class="hint">
@@ -2322,6 +2340,12 @@
                   embStatus.quando,
                 )}.
               </p>
+              {#if mostraRipara(embStatus)}
+                <p class="hint">
+                  Un file del modello risulta danneggiato: «Ripara» riscarica
+                  solo i file guasti o mancanti, senza toccare gli altri.
+                </p>
+              {/if}
               {#if embStatus.dettaglio}
                 <details class="sviluppo-elenco">
                   <summary>Dettagli</summary>
@@ -2336,12 +2360,26 @@
               >
                 {embOpInCorso === "riprova" ? "Riprovo…" : "Riprova"}
               </button>
+              {#if mostraRipara(embStatus)}
+                <button
+                  type="button"
+                  class="btn-primary"
+                  onclick={riparaModello}
+                  disabled={embOpInCorso !== ""}
+                >
+                  {embOpInCorso === "ripara" ? "Riparo…" : "Ripara"}
+                </button>
+                {#if embOpInCorso === "ripara" && embProgressDownload}
+                  <p class="hint">{formattaProgresso(embProgressDownload)}</p>
+                {/if}
+              {/if}
             {:else}
               <p class="hint">
                 Caricato in memoria (dim {embStatus.dimensione}).
               </p>
             {/if}
           </div>
+          {/if}
         {/if}
 
         {#if prefsFull}

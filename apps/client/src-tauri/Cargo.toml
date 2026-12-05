@@ -120,6 +120,16 @@ tauri-plugin-opener = "2"
 # capabilities/default.json ristretto a `dialog:allow-save` (vedi lib.rs).
 tauri-plugin-dialog = "2"
 
+# #767: spazio libero su disco prima del download del modello
+# (`statvfs` su Unix, `GetDiskFreeSpaceExW` su Windows). Entrambi sono già
+# nell'albero come dipendenze transitive (stesse versioni in Cargo.lock):
+# diventano dirette, senza nuovi crate.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 # Benchmark harness per quality gate Step 10 (P95 ricerca ibrida < 100ms su
 # 10k prompt). Standard de-facto Rust per micro-benchmarks su stabile.

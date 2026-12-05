@@ -26,13 +26,13 @@ use ort::value::Tensor;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 use tokenizers::Tokenizer;
 
+use crate::embeddings_download::ort_release_filename;
 use crate::errore::PapErrore;
 use crate::vault::VaultState;
 
@@ -40,8 +40,6 @@ use crate::vault::VaultState;
 
 pub const MODEL_ID: &str = "multilingual-MiniLM-L12-v2";
 pub const EMBEDDING_DIM: usize = 384;
-
-const HF_REPO: &str = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
 
 // Fix #458: hash SHA-256 attesi per gli artefatti scaricati da HuggingFace,
 // pinnati sul commit `main` corrente al momento della scrittura di questa
@@ -54,9 +52,21 @@ pub(crate) const SHA256_MODEL_ONNX: &str =
 const SHA256_TOKENIZER_JSON: &str =
     "b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441";
 
-const FILES_HF: &[(&str, &str, &str)] = &[
-    ("onnx/model_quantized.onnx", "model.onnx", SHA256_MODEL_ONNX),
-    ("tokenizer.json", "tokenizer.json", SHA256_TOKENIZER_JSON),
+/// File scaricati da Hugging Face: (percorso remoto, nome locale, SHA-256,
+/// dimensione stimata per eccesso in byte, usata solo per lo spazio libero).
+pub(crate) const FILES_HF: &[(&str, &str, &str, u64)] = &[
+    (
+        "onnx/model_quantized.onnx",
+        "model.onnx",
+        SHA256_MODEL_ONNX,
+        crate::embeddings_download::DIM_STIMATA_MODELLO,
+    ),
+    (
+        "tokenizer.json",
+        "tokenizer.json",
+        SHA256_TOKENIZER_JSON,
+        crate::embeddings_download::DIM_STIMATA_TOKENIZER,
+    ),
 ];
 
 // ─────────── Costanti onnxruntime ───────────
@@ -64,8 +74,6 @@ const FILES_HF: &[(&str, &str, &str)] = &[
 /// Versione di ONNX Runtime da scaricare. Allineata con `api-23` di `ort`
 /// crate (ORT 1.23 supporta tutte le API che usiamo).
 pub(crate) const ORT_VERSION: &str = "1.23.0";
-const ORT_RELEASE_BASE: &str = "https://github.com/microsoft/onnxruntime/releases/download/";
-const HTTP_TIMEOUT_SEC: u64 = 600;
 
 /// Lunghezza massima sequenza supportata dal MiniLM-L12-v2 (token).
 const MAX_SEQ_LEN: usize = 128;
@@ -148,6 +156,10 @@ pub enum EmbeddingsStato {
         dettaglio: Option<String>,
         /// Istante del fallimento, ISO 8601 UTC.
         quando: String,
+        /// `true` se il guasto è di integrità dei file in cache: «Ripara» li
+        /// riscarica (la UI mostra il pulsante). Non si calcola con un hash
+        /// qui: `embeddings_status` resta economico.
+        riparabile: bool,
     },
 }
 
@@ -162,12 +174,8 @@ pub struct ProgressDownload {
 
 // ─────────── Path helpers ───────────
 
-fn percorso_modello_in(data_dir: &Path) -> PathBuf {
+pub(crate) fn percorso_modello_in(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join(MODEL_ID)
-}
-
-fn percorso_modello(state: &VaultState) -> PathBuf {
-    percorso_modello_in(state.data_dir())
 }
 
 pub(crate) fn percorso_runtime_dir_in(data_dir: &Path) -> PathBuf {
@@ -175,7 +183,7 @@ pub(crate) fn percorso_runtime_dir_in(data_dir: &Path) -> PathBuf {
 }
 
 /// Nome file della libreria nativa per la piattaforma corrente.
-fn nome_libonnxruntime() -> &'static str {
+pub(crate) fn nome_libonnxruntime() -> &'static str {
     #[cfg(target_os = "windows")]
     {
         "onnxruntime.dll"
@@ -190,12 +198,8 @@ fn nome_libonnxruntime() -> &'static str {
     }
 }
 
-fn percorso_libonnxruntime_in(data_dir: &Path) -> PathBuf {
+pub(crate) fn percorso_libonnxruntime_in(data_dir: &Path) -> PathBuf {
     percorso_runtime_dir_in(data_dir).join(nome_libonnxruntime())
-}
-
-fn percorso_libonnxruntime(state: &VaultState) -> PathBuf {
-    percorso_libonnxruntime_in(state.data_dir())
 }
 
 fn dim_cartella_mb(path: &Path) -> u64 {
@@ -215,7 +219,7 @@ fn dim_cartella_mb(path: &Path) -> u64 {
 fn modello_completo(path: &Path) -> bool {
     FILES_HF
         .iter()
-        .all(|(_, locale, _)| path.join(locale).is_file())
+        .all(|(_, locale, _, _)| path.join(locale).is_file())
 }
 
 /// `true` solo se sia il modello (model.onnx + tokenizer.json) SIA
@@ -232,7 +236,7 @@ fn pronto_su_disco(dir_modello: &Path, lib_path: &Path) -> bool {
 // ─────────── Verifica integrità (fix #458) ───────────
 
 /// Calcola l'hash SHA-256 di un buffer, come stringa hex minuscola.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -248,7 +252,17 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// sollevavano costruivano `PapErrore::Generico(...)` direttamente invece di
 /// passare da `PapErrore::dominio(...)` (l'unico punto che chiama
 /// `log::error!`, vedi `errore.rs`).
-fn errore_integrita(
+/// Inizio fisso del messaggio di integrità: è ciò che distingue un guasto
+/// «riparabile» (file in cache corrotto) da un altro errore di caricamento.
+const PREFISSO_ERRORE_INTEGRITA: &str = "Verifica integrità fallita per";
+
+/// `true` se `messaggio` è un errore di integrità prodotto da
+/// `errore_integrita`: il fallimento si risolve riscaricando i file.
+pub(crate) fn e_errore_integrita(messaggio: &str) -> bool {
+    messaggio.starts_with(PREFISSO_ERRORE_INTEGRITA)
+}
+
+pub(crate) fn errore_integrita(
     nome_file: &str,
     origine: &str,
     dimensione: u64,
@@ -260,7 +274,7 @@ fn errore_integrita(
          dimensione: {dimensione} byte, hash atteso: {atteso}, hash calcolato: {calcolato}"
     );
     PapErrore::Generico(format!(
-        "Verifica integrità fallita per {nome_file}: l'hash SHA-256 non corrisponde \
+        "{PREFISSO_ERRORE_INTEGRITA} {nome_file}: l'hash SHA-256 non corrisponde \
          a quello atteso. Il file potrebbe essere stato manomesso, corrotto o \
          sostituito; operazione interrotta."
     ))
@@ -282,6 +296,7 @@ fn errore_integrita(
 /// della PR, che è proprio far finire nel log i fallimenti di integrità.
 pub(crate) fn apri_tmp_symlink_safe(path: &Path) -> Result<fs::File, PapErrore> {
     fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(path)
@@ -304,7 +319,7 @@ pub(crate) fn apri_tmp_symlink_safe(path: &Path) -> Result<fs::File, PapErrore> 
 ///
 /// `origine` è il percorso su disco (o l'URL, quando i byte sono ancora
 /// solo in memoria) usato per arricchire il log su mismatch (fix #575).
-fn verifica_sha256(bytes: &[u8], atteso: &str, nome_file: &str, origine: &str) -> Result<(), PapErrore> {
+pub(crate) fn verifica_sha256(bytes: &[u8], atteso: &str, nome_file: &str, origine: &str) -> Result<(), PapErrore> {
     let calcolato = sha256_hex(bytes);
     if !calcolato.eq_ignore_ascii_case(atteso) {
         return Err(errore_integrita(nome_file, origine, bytes.len() as u64, atteso, &calcolato));
@@ -348,7 +363,7 @@ fn verifica_artefatti_cache_su_disco(
 /// Ri-verifica SHA-256 di model.onnx + tokenizer.json in cache (parte di
 /// `verifica_artefatti_cache_su_disco`, invariata dal fix #575).
 fn verifica_modello_cache_su_disco(dir_modello: &Path) -> Result<(), PapErrore> {
-    for (_, nome_locale, sha256_atteso) in FILES_HF {
+    for (_, nome_locale, sha256_atteso, _) in FILES_HF {
         let path = dir_modello.join(nome_locale);
         let bytes = fs::read(&path).map_err(|e| {
             PapErrore::dominio(
@@ -794,6 +809,7 @@ fn calcola_stato(rt_state: &EmbeddingsState, data_dir: &Path) -> EmbeddingsStato
             motivo: f.motivo,
             dettaglio: f.dettaglio,
             quando: f.quando,
+            riparabile: f.riparabile,
         };
     }
     EmbeddingsStato::Pronto {
@@ -803,647 +819,122 @@ fn calcola_stato(rt_state: &EmbeddingsState, data_dir: &Path) -> EmbeddingsStato
     }
 }
 
-// ─────────── Download HTTP streaming ───────────
+// ─────────── Download e riparazione (comandi) ───────────
 
-fn http_get_streaming(url: &str) -> Result<Box<dyn Read + Send + Sync>, PapErrore> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(30))
-        .timeout_read(Duration::from_secs(HTTP_TIMEOUT_SEC))
-        .build();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| PapErrore::dominio("Download del modello di embedding non riuscito. Verifica la connessione.", e))?;
-    Ok(resp.into_reader())
-}
-
-fn http_get_with_progress(
-    app: &tauri::AppHandle,
-    url: &str,
-    indice_file: usize,
-    totale_file: usize,
-    nome_visibile: &str,
-) -> Result<(Vec<u8>, Option<u64>), PapErrore> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(30))
-        .timeout_read(Duration::from_secs(HTTP_TIMEOUT_SEC))
-        .build();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| PapErrore::dominio("Download del modello di embedding non riuscito. Verifica la connessione.", e))?;
-    let total: Option<u64> = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok());
-    let mut reader = resp.into_reader();
-    let mut buf = [0u8; 64 * 1024];
-    let mut acc: u64 = 0;
-    let mut last_emit_acc: u64 = 0;
-    let mut out: Vec<u8> = Vec::with_capacity(total.unwrap_or(0) as usize);
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| PapErrore::dominio("Lettura del modello di embedding durante il download non riuscita.", e))?;
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&buf[..n]);
-        acc += n as u64;
-        if acc - last_emit_acc >= 256 * 1024 {
-            let _ = app.emit(
-                "embeddings:download:progress",
-                ProgressDownload {
-                    file: nome_visibile.to_string(),
-                    bytes: acc,
-                    total,
-                    indice_file,
-                    totale_file,
-                },
-            );
-            last_emit_acc = acc;
-        }
+/// Emette l'avanzamento verso il frontend. `AppHandle::emit` è sicuro da
+/// qualunque thread: funziona anche dal thread di `spawn_blocking`.
+fn emetti_progresso(app: &tauri::AppHandle) -> impl Fn(ProgressDownload) + '_ {
+    move |p| {
+        let _ = app.emit("embeddings:download:progress", p);
     }
-    let _ = app.emit(
-        "embeddings:download:progress",
-        ProgressDownload {
-            file: nome_visibile.to_string(),
-            bytes: acc,
-            total,
-            indice_file,
-            totale_file,
-        },
-    );
-    Ok((out, total))
 }
 
-fn scarica_file(
-    app: &tauri::AppHandle,
-    url: &str,
-    dest: &Path,
-    indice_file: usize,
-    totale_file: usize,
-    nome_visibile: &str,
-    sha256_atteso: &str,
-) -> Result<(), PapErrore> {
-    let dest_tmp = dest.with_extension("download-partial");
-    if let Some(parent) = dest_tmp.parent() {
-        // Fix #575 (residuo): `?` nudo su `io::Error` produce `PapErrore::Io`,
-        // che NON logga mai (a differenza di `PapErrore::dominio`). I
-        // fallimenti I/O di download/estrazione vanno loggati come tutto il
-        // resto di questo modulo.
-        fs::create_dir_all(parent).map_err(|e| {
-            PapErrore::dominio(
-                "Impossibile preparare la cartella del modello di embedding.",
-                format!("{e} — percorso: {}", parent.display()),
-            )
-        })?;
-    }
-
-    // Fix #569: rimuove un eventuale residuo — file regolare di un download
-    // interrotto in precedenza, O un symlink pre-piazzato da un attaccante
-    // verso un path esterno — PRIMA di aprire con `create_new` più sotto.
-    // `remove_file` non segue i symlink (cancella il link stesso, non il
-    // bersaglio), quindi è sicuro anche nel caso ostile. La finestra fra
-    // questo `remove_file` e la `open` è innocua: se qualcosa ricompare nel
-    // frattempo, `create_new` fallisce chiuso con `AlreadyExists` (voluto).
-    let _ = fs::remove_file(&dest_tmp);
-
-    let acc = match scarica_e_verifica_in_tmp(app, url, &dest_tmp, indice_file, totale_file, nome_visibile, sha256_atteso) {
-        Ok(acc) => acc,
-        Err(e) => {
-            // Fix #569: pulizia su OGNI ramo d'errore (I/O a metà, lettura
-            // di rete fallita, mismatch SHA-256) — non solo sul mismatch
-            // come prima del fix — così un residuo non blocca per sempre
-            // il prossimo tentativo con `AlreadyExists`.
-            let _ = fs::remove_file(&dest_tmp);
-            return Err(e);
-        }
-    };
-
-    fs::rename(&dest_tmp, dest).map_err(|e| {
-        PapErrore::dominio(
-            "Impossibile spostare il modello di embedding scaricato nella posizione finale.",
-            format!("{e} — da: {} a: {}", dest_tmp.display(), dest.display()),
-        )
-    })?;
-    let _ = app.emit(
-        "embeddings:download:progress",
-        ProgressDownload {
-            file: nome_visibile.to_string(),
-            bytes: acc,
-            total: None,
-            indice_file,
-            totale_file,
-        },
-    );
-    Ok(())
-}
-
-/// Corpo di `scarica_file`: apre `dest_tmp` in modo symlink-safe
-/// (`O_CREAT|O_EXCL`, fix #569), scarica in streaming calcolando l'hash
-/// incrementalmente, e verifica l'integrità PRIMA che il chiamante sposti
-/// il file nella posizione finale. Ritorna i byte totali scaricati su
-/// successo; il chiamante è responsabile della pulizia di `dest_tmp` su
-/// QUALUNQUE errore (non solo il mismatch SHA-256).
-fn scarica_e_verifica_in_tmp(
-    app: &tauri::AppHandle,
-    url: &str,
-    dest_tmp: &Path,
-    indice_file: usize,
-    totale_file: usize,
-    nome_visibile: &str,
-    sha256_atteso: &str,
-) -> Result<u64, PapErrore> {
-    // Fix #569 (CWE-59-adjacent, TOCTOU su file temporanei): `create_new`
-    // fallisce se il path esiste già (file O symlink), invece di seguire
-    // un eventuale symlink pre-piazzato come farebbe `File::create`
-    // (O_CREAT|O_TRUNC senza O_EXCL). Il fallimento passa da
-    // `apri_tmp_symlink_safe` così lascia una riga nel log.
-    let mut out = apri_tmp_symlink_safe(dest_tmp)?;
-    let mut reader = http_get_streaming(url)?;
-    let mut buf = [0u8; 64 * 1024];
-    let mut acc: u64 = 0;
-    let mut last_emit_acc: u64 = 0;
-    // Fix #458: hash calcolato incrementalmente mentre il file viene
-    // scritto su disco, per evitare di doverlo rileggere per intero dopo.
-    let mut hasher = Sha256::new();
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| PapErrore::dominio("Lettura del modello di embedding durante il download non riuscita.", e))?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n]).map_err(|e| {
-            PapErrore::dominio(
-                "Scrittura del modello di embedding sul disco non riuscita.",
-                format!("{e} — percorso: {}", dest_tmp.display()),
-            )
-        })?;
-        hasher.update(&buf[..n]);
-        acc += n as u64;
-        if acc - last_emit_acc >= 256 * 1024 {
-            let _ = app.emit(
-                "embeddings:download:progress",
-                ProgressDownload {
-                    file: nome_visibile.to_string(),
-                    bytes: acc,
-                    total: None,
-                    indice_file,
-                    totale_file,
-                },
-            );
-            last_emit_acc = acc;
-        }
-    }
-    out.flush().map_err(|e| {
-        PapErrore::dominio(
-            "Scrittura del modello di embedding sul disco non riuscita.",
-            format!("{e} — percorso: {}", dest_tmp.display()),
-        )
-    })?;
-    drop(out);
-
-    // Fix #458: verifica integrità PRIMA di spostare il file nella
-    // posizione finale da cui verrà caricato/usato.
-    let digest_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if !digest_hex.eq_ignore_ascii_case(sha256_atteso) {
-        return Err(errore_integrita(nome_visibile, &dest_tmp.display().to_string(), acc, sha256_atteso, &digest_hex));
-    }
-
-    Ok(acc)
-}
-
-// ─────────── Download libonnxruntime ───────────
-
-/// Tarball name + sub-path della libreria nativa nella release upstream,
-/// più l'hash SHA-256 dell'ARCHIVIO (fix #458, verificato PRIMA
-/// dell'estrazione) e l'hash SHA-256 del FILE GIÀ ESTRATTO (fix #575,
-/// ri-verificato ad ogni avvio).
-///
-/// I due hash sono DIVERSI per costruzione: un archivio compresso non ha lo
-/// stesso SHA-256 del singolo file estratto al suo interno. Prima del fix
-/// #575 — una regressione della #541 (commit `34e9459`, che introdusse la
-/// ri-verifica ad ogni avvio) — `verifica_artefatti_cache_su_disco` e
-/// `stage_lib_verificata` riusavano l'hash dell'ARCHIVIO per verificare il
-/// file estratto già presente in cache: il mismatch era sistematico al
-/// 100%, su ogni piattaforma, a ogni avvio successivo a un download
-/// riuscito. Non era emerso prima perché su macOS, fino al fix #566,
-/// l'estrazione stessa falliva sempre (bug indipendente).
-///
-/// L'hash dell'archivio è verificato PRIMA dell'estrazione: `libonnxruntime`
-/// è codice nativo caricato ed eseguito nel processo (via `ORT_DYLIB_PATH`),
-/// quindi un archivio manomesso non verificato equivarrebbe a RCE. Ogni
-/// piattaforma supportata ha entrambi gli hash pinnati qui; una piattaforma
-/// non elencata fallisce chiusa nel branch `(os, arch)` sottostante,
-/// invece di scaricare/estrarre un artefatto non verificato.
-///
-/// PROCEDURA con cui gli hash del file estratto sono stati ottenuti
-/// (riproducibile, PR fix #575):
-/// 1. Scaricati i 5 archivi da
-///    `https://github.com/microsoft/onnxruntime/releases/download/v1.23.0/<filename>`
-///    — esattamente gli URL costruiti da questa funzione (`ORT_RELEASE_BASE`
-///    + `v{ORT_VERSION}/{suffix}`).
-/// 2. `sha256sum` su ciascun archivio confrontato con l'hash già pinnato qui
-///    dal fix #458: CORRISPONDE per tutte e 5 le piattaforme (nessuna
-///    sorpresa, nessuna sostituzione upstream).
-/// 3. Estratto da ciascun archivio il file `.../lib/<lib>` seguendo la
-///    STESSA risoluzione symlink del codice di produzione
-///    (`estrai_da_tar_gz` + `risolvi_symlink_in_archivio`, fix #556): su
-///    Linux `libonnxruntime.so` è un doppio hop di symlink
-///    (`.so` → `.so.1` → `.so.1.23.0`, quest'ultimo il file regolare); su
-///    macOS un singolo hop (`.dylib` → `.1.23.0.dylib`); su Windows nessun
-///    symlink, voce diretta nello zip (`onnxruntime.dll`).
-/// 4. `sha256sum` sul file REGOLARE finale (non sul symlink) → hash
-///    registrati sotto, con dimensione del file coerente con quanto
-///    riportato da `tar tzv`/`unzip -l` (22/18/35/39 MB + 14 MB il .dll).
-fn ort_release_filename() -> Result<(String, String, &'static str, &'static str), PapErrore> {
-    let arch = std::env::consts::ARCH;
-    let lib = nome_libonnxruntime();
-    let (suffix, sub, sha256_archivio, sha256_lib_estratta) = match (std::env::consts::OS, arch) {
-        ("linux", "x86_64") => (
-            format!("onnxruntime-linux-x64-{ORT_VERSION}.tgz"),
-            format!("onnxruntime-linux-x64-{ORT_VERSION}/lib/{lib}"),
-            "b6deea7f2e22c10c043019f294a0ea4d2a6c0ae52a009c34847640db75ec5580",
-            "98b0253652d36c706cd9b873f3e8dc74e107c26cf9694672fb4d88da1c00f250",
-        ),
-        ("linux", "aarch64") => (
-            format!("onnxruntime-linux-aarch64-{ORT_VERSION}.tgz"),
-            format!("onnxruntime-linux-aarch64-{ORT_VERSION}/lib/{lib}"),
-            "0b9f47d140411d938e47915824d8daaa424df95a88b5f1fc843172a75168f7a0",
-            "cb068adc50115db2cca077b385a15b35cc07a14ef3bb71aa5d7c66f1982f5264",
-        ),
-        ("macos", "aarch64") => (
-            format!("onnxruntime-osx-arm64-{ORT_VERSION}.tgz"),
-            format!("onnxruntime-osx-arm64-{ORT_VERSION}/lib/{lib}"),
-            "8182db0ebb5caa21036a3c78178f17fabb98a7916bdab454467c8f4cf34bcfdf",
-            "d3859aecdb70ea099f5b5f4185fe16f0527c6680b18731e6e96fc971ec767cca",
-        ),
-        ("macos", "x86_64") => (
-            format!("onnxruntime-osx-x86_64-{ORT_VERSION}.tgz"),
-            format!("onnxruntime-osx-x86_64-{ORT_VERSION}/lib/{lib}"),
-            "a8e43edcaa349cbfc51578a7fc61ea2b88793ccf077b4bc65aca58999d20cf0f",
-            "091d265e49da84ac8eafd6ff76b67688555192a272d784a252d550a858797d6f",
-        ),
-        ("windows", "x86_64") => (
-            format!("onnxruntime-win-x64-{ORT_VERSION}.zip"),
-            format!("onnxruntime-win-x64-{ORT_VERSION}/lib/{lib}"),
-            "72c23470310ec79a7d42d27fe9d257e6c98540c73fa5a1db1f67f538c6c16f2f",
-            "b4b7f9aed3cf6b04000f595bddcbdf12e87214bc401d1b81beadae3dbf28d2bd",
-        ),
-        (os, arch) => {
-            return Err(PapErrore::dominio(
-                "Piattaforma non supportata per la ricerca semantica.",
-                format!("onnxruntime non disponibile per la piattaforma: {os}/{arch}"),
-            ))
-        }
-    };
-    Ok((suffix, sub, sha256_archivio, sha256_lib_estratta))
-}
-
-/// Estrae `path_in_archive` in `dest`.
-///
-/// Fix #556: estrazione atomica via file temporaneo + `rename` (stesso
-/// pattern già usato da `scarica_file` per model.onnx/tokenizer.json). Senza
-/// questo, un errore a metà copia (I/O, processo interrotto, disco pieno)
-/// avrebbe lasciato un `dest` parzialmente scritto ma comunque presente sul
-/// filesystem: la prossima `embeddings_download` lo avrebbe scambiato per
-/// "già scaricato" (`lib_path.is_file()`) e non l'avrebbe MAI ri-scaricato,
-/// mentre `init_session_pure` avrebbe continuato a rifiutarlo con "Verifica
-/// integrità fallita" senza che l'utente avesse un modo per uscirne se non
-/// cancellando il file a mano. Con l'estrazione atomica questo stato
-/// inconsistente non può più prodursi: `dest` esiste solo dopo una copia
-/// completa e riuscita — non serve quindi nessuna pulizia/invalidazione
-/// aggiuntiva di `dir_modello` a monte.
-fn estrai_libonnxruntime(
-    archive_bytes: &[u8],
-    path_in_archive: &str,
-    dest: &Path,
-) -> Result<(), PapErrore> {
-    let dest_parent = dest.parent().ok_or_else(|| {
-        PapErrore::dominio(
-            "Percorso di estrazione del modello di embedding non valido.",
-            format!("dest senza parent: {}", dest.display()),
-        )
-    })?;
-    fs::create_dir_all(dest_parent).map_err(|e| {
-        PapErrore::dominio(
-            "Impossibile preparare la cartella di estrazione di libonnxruntime.",
-            format!("{e} — percorso: {}", dest_parent.display()),
-        )
-    })?;
-
-    let dest_tmp = dest.with_extension("extract-partial");
-    // Fix #569: rimuove un eventuale residuo — file regolare O symlink
-    // pre-piazzato verso un path esterno — PRIMA di aprirlo in `create_new`
-    // dentro `estrai_da_zip`/`estrai_da_tar_gz`. Copre entrambe le
-    // funzioni, che ricevono sempre `dest_tmp` da qui.
-    let _ = fs::remove_file(&dest_tmp);
-    let risultato = if std::env::consts::OS == "windows" {
-        estrai_da_zip(archive_bytes, path_in_archive, &dest_tmp)
-    } else {
-        estrai_da_tar_gz(archive_bytes, path_in_archive, &dest_tmp)
-    };
-    if risultato.is_err() {
-        let _ = fs::remove_file(&dest_tmp);
-        return risultato;
-    }
-    fs::rename(&dest_tmp, dest).map_err(|e| {
-        PapErrore::dominio(
-            "Impossibile spostare libonnxruntime estratta nella posizione finale.",
-            format!("{e} — da: {} a: {}", dest_tmp.display(), dest.display()),
-        )
-    })?;
-    Ok(())
-}
-
-fn estrai_da_zip(archive_bytes: &[u8], path_in_archive: &str, dest: &Path) -> Result<(), PapErrore> {
-    let cursor = std::io::Cursor::new(archive_bytes);
-    let mut archive = zip::ZipArchive::new(cursor)
-        .map_err(|e| PapErrore::dominio("Archivio del modello di embedding non valido.", e))?;
-    let mut entry = archive
-        .by_name(path_in_archive)
-        .map_err(|e| PapErrore::dominio("Contenuto del modello di embedding mancante o corrotto nell'archivio.", e))?;
-    // Fix #569: come `scarica_e_verifica_in_tmp`, `create_new` invece di
-    // `File::create` per non seguire un eventuale symlink pre-piazzato. Il
-    // residuo è già stato ripulito dal chiamante (`estrai_libonnxruntime`).
-    let mut out = apri_tmp_symlink_safe(dest)?;
-    std::io::copy(&mut entry, &mut out).map_err(|e| {
-        PapErrore::dominio(
-            "Estrazione del modello di embedding non riuscita.",
-            format!("{e} — voce archivio: {path_in_archive}, destinazione: {}", dest.display()),
-        )
-    })?;
-    Ok(())
-}
-
-/// Normalizza un path di un'entry tar rimuovendo un eventuale componente
-/// `.`/`./` iniziale (`Component::CurDir`).
-///
-/// Fix #556 (sintomo 1): il tarball macOS di onnxruntime (verificato
-/// empiricamente su `onnxruntime-osx-arm64-1.23.0.tgz`) emette tutte le
-/// entry con prefisso `./` (es. `./onnxruntime-osx-arm64-1.23.0/lib/...`),
-/// mentre `path_in_archive` costruito da `ort_release_filename()` non ce
-/// l'ha. Il confronto per stringa esatta non trovava mai corrispondenza:
-/// `estrai_libonnxruntime` falliva sempre con "file non trovato
-/// nell'archivio". Su Linux/Windows il prefisso non c'è, quindi il bug non
-/// era mai emerso lì.
-/// ⚠️ INVARIANTE DI SICUREZZA — il risultato è SOLO una chiave di confronto
-/// fra entry dell'archivio in memoria, non deve MAI diventare un percorso su
-/// filesystem. Per questo qui filtriamo solo `CurDir` e lasciamo passare
-/// `ParentDir` (`..`) e `RootDir` (`/`): un'entry ostile con quei componenti
-/// semplicemente non combacia col target calcolato dall'app, e non c'è nulla
-/// da attraversare. Se un domani questa funzione venisse riusata per costruire
-/// un path di scrittura (es. un helper generico "estrai tutto l'archivio"),
-/// quei due componenti diventerebbero una primitiva di path traversal: in quel
-/// caso va prima cambiata in fail-closed, rifiutando `ParentDir`/`RootDir`/
-/// `Prefix`. Vedi la security review della PR #566.
-fn normalizza_path_archivio(p: &Path) -> PathBuf {
-    p.components()
-        .filter(|c| !matches!(c, Component::CurDir))
-        .collect()
-}
-
-/// Risolve `link_target` (relativo, letto da un'entry symlink) rispetto alla
-/// directory che contiene il symlink (`symlink_dir`), gestendo `.` e `..`
-/// senza toccare il filesystem: i path esistono solo dentro l'archivio in
-/// memoria, non su disco.
-fn risolvi_path_relativo(symlink_dir: &Path, link_target: &Path) -> PathBuf {
-    let mut componenti: Vec<Component<'_>> = symlink_dir.components().collect();
-    for c in link_target.components() {
-        match c {
-            Component::ParentDir => {
-                componenti.pop();
-            }
-            Component::CurDir => {}
-            altro => componenti.push(altro),
-        }
-    }
-    componenti.iter().collect()
-}
-
-/// Numero massimo di hop di symlink seguiti dentro l'archivio prima di
-/// arrendersi con un errore esplicito (anti-loop su un tarball
-/// malformato/malevolo).
-const MAX_HOP_SYMLINK: u8 = 8;
-
-/// Segue una catena di symlink dentro un archivio tar.gz in memoria, fino a
-/// trovare il path normalizzato dell'entry regolare finale.
-///
-/// Fix #556 (sintomo 2, bug indipendente dal prefisso `./`, riprodotto su
-/// Linux): nei tarball onnxruntime linux/macOS `lib/libonnxruntime.so` (o
-/// `.dylib`) è spesso un symlink verso `libonnxruntime.so.<versione>`.
-/// Leggere il *contenuto* di un'entry symlink con `tar::Entry::read` non
-/// segue il link: restituisce 0 byte, non i dati del target. Estrarla così
-/// produce una libreria vuota che poi fallisce la verifica SHA-256 con un
-/// messaggio fuorviante ("hash non corrisponde") invece del vero problema
-/// ("mai seguito il symlink").
-///
-/// Il decoding gzip riparte da `archive_bytes` (in memoria, quindi
-/// riavvolgibile) ad ogni hop: il tar crate legge solo in streaming forward,
-/// non supporta un accesso random per path.
-///
-/// Fix #569 (difensivo, correttezza non sicurezza): gestisce anche
-/// `EntryType::Link` (hard link tar), non solo `Symlink`. Senza questo
-/// branch un hard link cadrebbe nel ramo "file regolare" sottostante e
-/// verrebbe letto con `entry.read()` → 0 byte, riproducendo lo stesso
-/// fuorviante "hash non corrisponde" già documentato sopra per i symlink
-/// (fix #556). A differenza del symlink, la semantica tar vuole il
-/// `link_name` di un hard link risolto rispetto alla ROOT dell'archivio,
-/// non rispetto alla directory dell'entry: nessuna `risolvi_path_relativo`
-/// qui, solo normalizzazione. I tarball onnxruntime reali non usano hard
-/// link: questo branch non è mai stato esercitato da un archivio reale.
-fn risolvi_symlink_in_archivio(
-    archive_bytes: &[u8],
-    path_normalizzato: &Path,
-) -> Result<PathBuf, PapErrore> {
-    let mut corrente = path_normalizzato.to_path_buf();
-    for _ in 0..MAX_HOP_SYMLINK {
-        let dec = flate2::read::GzDecoder::new(archive_bytes);
-        let mut archive = tar::Archive::new(dec);
-        let mut esito_entry: Option<Option<PathBuf>> = None; // None = non trovata; Some(None) = trovata, non symlink; Some(Some(target)) = trovata, symlink
-        for entry in archive
-            .entries()
-            .map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?
-        {
-            let entry = entry.map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?;
-            let entry_path = entry
-                .path()
-                .map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?
-                .into_owned();
-            if normalizza_path_archivio(&entry_path) != corrente {
-                continue;
-            }
-            let entry_type = entry.header().entry_type();
-            if entry_type.is_symlink() {
-                let link_name = entry
-                    .link_name()
-                    .map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?
-                    .ok_or_else(|| {
-                        PapErrore::dominio(
-                            "Estrazione del modello di embedding non riuscita.",
-                            format!("tar: entry symlink {} senza link target", corrente.display()),
-                        )
-                    })?
-                    .into_owned();
-                let dir_symlink = corrente.parent().unwrap_or_else(|| Path::new(""));
-                esito_entry = Some(Some(normalizza_path_archivio(&risolvi_path_relativo(
-                    dir_symlink,
-                    &link_name,
-                ))));
-            } else if entry_type.is_hard_link() {
-                // Vedi doc sopra: `link_name` di un hard link è relativo
-                // alla root dell'archivio, non alla dir dell'entry.
-                let link_name = entry
-                    .link_name()
-                    .map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?
-                    .ok_or_else(|| {
-                        PapErrore::dominio(
-                            "Estrazione del modello di embedding non riuscita.",
-                            format!("tar: entry hard link {} senza link target", corrente.display()),
-                        )
-                    })?
-                    .into_owned();
-                esito_entry = Some(Some(normalizza_path_archivio(&link_name)));
-            } else {
-                esito_entry = Some(None);
-            }
-            break;
-        }
-        match esito_entry {
-            None => {
-                return Err(PapErrore::dominio(
-                    "Contenuto del modello di embedding mancante o corrotto nell'archivio.",
-                    format!("tar: file {} non trovato nell'archivio", corrente.display()),
-                ))
-            }
-            Some(None) => return Ok(corrente),
-            Some(Some(target)) => corrente = target,
-        }
-    }
-    Err(PapErrore::dominio(
-        "Estrazione del modello di embedding non riuscita.",
-        format!(
-            "tar: catena di symlink troppo lunga (>{MAX_HOP_SYMLINK}) risolvendo {}",
-            path_normalizzato.display()
-        ),
-    ))
-}
-
-fn estrai_da_tar_gz(archive_bytes: &[u8], path_in_archive: &str, dest: &Path) -> Result<(), PapErrore> {
-    let target_normalizzato = normalizza_path_archivio(Path::new(path_in_archive));
-    let target_risolto = risolvi_symlink_in_archivio(archive_bytes, &target_normalizzato)?;
-
-    let dec = flate2::read::GzDecoder::new(archive_bytes);
-    let mut archive = tar::Archive::new(dec);
-    let mut found = false;
-    for entry in archive
-        .entries()
-        .map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?
-    {
-        let mut entry = entry.map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?;
-        let entry_path = entry
-            .path()
-            .map_err(|e| PapErrore::dominio("Estrazione del modello di embedding non riuscita.", e))?
-            .into_owned();
-        if normalizza_path_archivio(&entry_path) == target_risolto {
-            // Fix #569: `create_new` invece di `File::create`, come in
-            // `estrai_da_zip`. Il residuo è già ripulito dal chiamante.
-            let mut out = apri_tmp_symlink_safe(dest)?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| {
-                PapErrore::dominio(
-                    "Estrazione del modello di embedding non riuscita.",
-                    format!(
-                        "{e} — voce archivio: {}, destinazione: {}",
-                        target_risolto.display(),
-                        dest.display()
-                    ),
-                )
-            })?;
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        return Err(PapErrore::dominio(
-            "Contenuto del modello di embedding mancante o corrotto nell'archivio.",
-            format!("tar: file {} non trovato nell'archivio", target_risolto.display()),
-        ));
-    }
-    Ok(())
-}
-
-// ─────────── Download command ───────────
-
+/// `async` + `spawn_blocking`: ~120 MB di download e l'hash dei file non
+/// devono girare sul thread principale (la UI restava congelata).
 #[tauri::command]
-pub fn embeddings_download(
-    app: tauri::AppHandle,
-    state: State<'_, VaultState>,
-    rt_state: State<'_, EmbeddingsState>,
+pub async fn embeddings_download(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault = app.state::<VaultState>();
+        let rt_state = app.state::<EmbeddingsState>();
+        scarica_e_aggiorna_stato(rt_state.inner(), vault.data_dir(), &emetti_progresso(&app))
+    })
+    .await
+    .map_err(|e| PapErrore::dominio("Il download del modello non è terminato.", e))?
+}
+
+fn scarica_e_aggiorna_stato(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+    progresso: &dyn Fn(ProgressDownload),
+) -> Result<EmbeddingsStato, PapErrore> {
+    let sorgenti = crate::embeddings_download::sorgenti_reali(data_dir)?;
+    let opzioni = crate::embeddings_download::Opzioni::reali(progresso);
+    scarica_e_aggiorna_stato_con(rt_state, data_dir, &sorgenti, &opzioni)
+}
+
+/// Corpo di `embeddings_download` con sorgenti e ambiente iniettabili.
+fn scarica_e_aggiorna_stato_con(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+    sorgenti: &crate::embeddings_download::Sorgenti,
+    opzioni: &crate::embeddings_download::Opzioni<'_>,
 ) -> Result<EmbeddingsStato, PapErrore> {
     // #767: niente download mentre una sonda o un caricamento sono in corso
     // (un file sostituito a metà darebbe un fallimento confuso). Il turno si
     // tiene per tutto il download: le ricerche nel frattempo vedono «si sta
-    // preparando» e non avviano nulla.
-    let _turno = match rt_state.flusso.try_lock() {
-        Ok(t) => t,
-        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            return Err(PapErrore::Generico(
-                "Caricamento del modello in corso: riprova tra qualche istante.".into(),
-            ))
-        }
-    };
-    let dir_modello = percorso_modello(&state);
-    fs::create_dir_all(&dir_modello).map_err(|e| {
-        PapErrore::dominio(
-            "Impossibile preparare la cartella del modello di embedding.",
-            format!("{e} — percorso: {}", dir_modello.display()),
-        )
-    })?;
-
-    // Conteggio totale: 2 file modello + 1 tarball onnxruntime se mancante.
-    let lib_path = percorso_libonnxruntime(&state);
-    let libonnxruntime_da_scaricare = !lib_path.is_file();
-    let totale_file = FILES_HF.len() + if libonnxruntime_da_scaricare { 1 } else { 0 };
-
-    // 1. Modello + tokenizer da HuggingFace
-    for (idx, (path_remoto, nome_locale, sha256_atteso)) in FILES_HF.iter().enumerate() {
-        let dest = dir_modello.join(nome_locale);
-        if dest.is_file() {
-            continue;
-        }
-        let url = format!("https://huggingface.co/{HF_REPO}/resolve/main/{path_remoto}");
-        scarica_file(&app, &url, &dest, idx + 1, totale_file, nome_locale, sha256_atteso)?;
+    // preparando» e non avviano nulla. I file presenti si verificano: uno
+    // danneggiato si riscarica, uno integro si salta.
+    let _turno = crate::embeddings_stato::prendi_turno(rt_state)?;
+    let rapporto = crate::embeddings_download::scarica_o_ripara(sorgenti, opzioni)?;
+    if rapporto.scaricati.is_empty() {
+        crate::embeddings_stato::cancella_se_fallito(rt_state, data_dir);
+    } else {
+        // Gli artefatti sono cambiati: anche un vecchio esito OK della sonda
+        // non vale più.
+        crate::embeddings_stato::azzera_per_ripristino(rt_state, data_dir);
     }
+    Ok(calcola_stato(rt_state, data_dir))
+}
 
-    // 2. libonnxruntime da Microsoft GitHub release (tarball/zip → estrai solo lib)
-    if libonnxruntime_da_scaricare {
-        // Qui serve l'hash dell'ARCHIVIO (verificato prima dell'estrazione),
-        // non quello del file estratto — vedi doc su `ort_release_filename`.
-        let (filename, path_in_archive, sha256_atteso, _sha256_lib_estratta) = ort_release_filename()?;
-        let url = format!("{ORT_RELEASE_BASE}v{ORT_VERSION}/{filename}");
-        let (bytes, _total) = http_get_with_progress(
-            &app,
-            &url,
-            FILES_HF.len() + 1,
-            totale_file,
-            &filename,
-        )?;
-        // Fix #458: verifica integrità dell'intero archivio PRIMA di
-        // estrarre/caricare la libreria nativa al suo interno.
-        verifica_sha256(&bytes, sha256_atteso, &filename, &url)?;
-        estrai_libonnxruntime(&bytes, &path_in_archive, &lib_path)?;
-        log::info!("libonnxruntime estratta in {}", lib_path.display());
+/// «Ripara» (#767): verifica ogni artefatto, riscarica solo quelli mancanti o
+/// danneggiati, azzera fallimenti e sonda, poi rifà sonda + caricamento (sotto
+/// lo STESSO turno: nessun caricamento in background può inserirsi). Ritorna il
+/// nuovo stato: se il caricamento fallisce ancora è `Fallito` (non un errore
+/// del comando). Se un download o un caricamento sono in corso rifiuta subito.
+#[tauri::command]
+pub async fn embeddings_ripara(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault = app.state::<VaultState>();
+        let rt_state = app.state::<EmbeddingsState>();
+        ripara_cache(rt_state.inner(), vault.data_dir(), &emetti_progresso(&app))
+    })
+    .await
+    .map_err(|e| PapErrore::dominio("La riparazione del modello non è terminata.", e))?
+}
+
+fn ripara_cache(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+    progresso: &dyn Fn(ProgressDownload),
+) -> Result<EmbeddingsStato, PapErrore> {
+    let sorgenti = crate::embeddings_download::sorgenti_reali(data_dir)?;
+    let opzioni = crate::embeddings_download::Opzioni::reali(progresso);
+    ripara_con(rt_state, data_dir, &sorgenti, &opzioni, &|| {
+        crate::embeddings_stato::assicura_caricata_col_turno(rt_state, data_dir, false)
+    })
+}
+
+/// Corpo di «Ripara» con sorgenti, ambiente e caricamento iniettabili
+/// (testabile senza rete né sonda reale).
+fn ripara_con(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+    sorgenti: &crate::embeddings_download::Sorgenti,
+    opzioni: &crate::embeddings_download::Opzioni<'_>,
+    carica_col_turno: &dyn Fn() -> Result<bool, PapErrore>,
+) -> Result<EmbeddingsStato, PapErrore> {
+    log::info!("embeddings: «Ripara» richiesto dall'utente");
+    let _turno = crate::embeddings_stato::prendi_turno(rt_state)?;
+    let rapporto = crate::embeddings_download::scarica_o_ripara(sorgenti, opzioni)?;
+    log::info!(
+        "embeddings: riparazione conclusa — danneggiati: {:?}, scaricati: {:?}",
+        rapporto.danneggiati,
+        rapporto.scaricati
+    );
+    crate::embeddings_stato::azzera_per_ripristino(rt_state, data_dir);
+    esito_come_stato(carica_col_turno(), calcola_stato(rt_state, data_dir))
+}
+
+/// Un fallimento registrato è un esito atteso: lo riporta lo stato, non un errore.
+fn esito_come_stato(
+    esito: Result<bool, PapErrore>,
+    stato: EmbeddingsStato,
+) -> Result<EmbeddingsStato, PapErrore> {
+    match (esito, stato) {
+        (Err(_), stato @ EmbeddingsStato::Fallito { .. }) => Ok(stato),
+        (Err(e), _) => Err(e),
+        (Ok(_), stato) => Ok(stato),
     }
-
-    // #767: un download riuscito supera un eventuale fallimento precedente
-    // (gli artefatti potrebbero essere cambiati): la prossima ricerca rifà
-    // la sonda invece di restare ferma sul vecchio esito.
-    crate::embeddings_stato::cancella_se_fallito(&rt_state, state.data_dir());
-    drop(_turno);
-
-    embeddings_status(state, rt_state)
 }
 
 // ─────────── Init Session ───────────
@@ -1585,7 +1076,14 @@ impl CaricamentoPreparato {
         // `panic = "abort"`).
         preflight_dlopen(&self.lib_privata_path)?;
 
+        // #767: i log di ONNX Runtime (warning/errori del loader, dei kernel,
+        // del grafo) finiscono in `pap.log`. Va fatto PRIMA di creare
+        // l'ambiente, cioè prima di `Session::builder()`.
+        installa_log_ort();
+
         let session = Session::builder()
+            .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?
+            .with_log_level(ort::logging::LogLevel::Warning)
             .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?
             .commit_from_file(&self.model_path)
             .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?;
@@ -1597,6 +1095,38 @@ impl CaricamentoPreparato {
             lib_privata: self.tmp_lib,
         })
     }
+}
+
+/// Livello di `log` per un messaggio di ONNX Runtime: solo warning e
+/// superiori (info/verbose sono troppo rumorosi e non servono alla diagnosi).
+fn livello_log_ort(livello: ort::logging::LogLevel) -> Option<log::Level> {
+    use ort::logging::LogLevel;
+    match livello {
+        LogLevel::Warning => Some(log::Level::Warn),
+        LogLevel::Error | LogLevel::Fatal => Some(log::Level::Error),
+        LogLevel::Info | LogLevel::Verbose => None,
+    }
+}
+
+/// Inoltra un messaggio di ONNX Runtime al log dell'app, se di livello utile.
+fn inoltra_log_ort(livello: ort::logging::LogLevel, categoria: &str, id: &str, posizione: &str, messaggio: &str) {
+    if let Some(l) = livello_log_ort(livello) {
+        log::log!(target: "onnxruntime", l, "{messaggio} (categoria: {categoria}, id: {id}, posizione: {posizione})");
+    }
+}
+
+/// Registra l'inoltro dei log di ONNX Runtime una sola volta per processo
+/// (l'ambiente di `ort` è unico: un secondo `commit` non avrebbe effetto).
+fn installa_log_ort() {
+    static UNA_VOLTA: std::sync::Once = std::sync::Once::new();
+    UNA_VOLTA.call_once(|| {
+        let registrato = ort::init()
+            .with_logger(std::sync::Arc::new(inoltra_log_ort))
+            .commit();
+        if !registrato {
+            log::warn!("embeddings: ambiente ONNX Runtime già configurato, log di ORT non inoltrati");
+        }
+    });
 }
 
 /// Installa un modello appena caricato nello state condiviso.
@@ -1723,13 +1253,7 @@ fn riprova_caricamento(
 ) -> Result<EmbeddingsStato, PapErrore> {
     log::info!("embeddings: «Riprova» richiesto dall'utente");
     let esito = crate::embeddings_stato::assicura_caricata(rt_state, data_dir, true);
-    let stato = calcola_stato(rt_state, data_dir);
-    match (esito, stato) {
-        // Un fallimento persistito è un esito atteso: lo riporta lo stato.
-        (Err(_), stato @ EmbeddingsStato::Fallito { .. }) => Ok(stato),
-        (Err(e), _) => Err(e),
-        (Ok(_), stato) => Ok(stato),
-    }
+    esito_come_stato(esito, calcola_stato(rt_state, data_dir))
 }
 
 // ─────────── Compute ───────────
@@ -1968,26 +1492,6 @@ mod test {
     }
 
     #[test]
-    fn ort_release_filename_supporta_principali_piattaforme() {
-        // Sentinel: la fn ritorna Ok per la piattaforma corrente di test.
-        let r = ort_release_filename();
-        assert!(r.is_ok(), "Piattaforma corrente deve essere supportata");
-        let (filename, sub, sha256_archivio, sha256_lib_estratta) = r.unwrap();
-        assert!(filename.contains(ORT_VERSION));
-        assert!(sub.contains("/lib/"));
-        // Fix #458/#575: entrambi gli hash pinnati, 64 hex char (SHA-256),
-        // non vuoti/placeholder, e DIVERSI fra loro (archivio ≠ file estratto).
-        assert_eq!(sha256_archivio.len(), 64);
-        assert!(sha256_archivio.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(sha256_lib_estratta.len(), 64);
-        assert!(sha256_lib_estratta.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(
-            sha256_archivio, sha256_lib_estratta,
-            "l'hash dell'archivio e quello del file estratto devono essere diversi (fix #575)"
-        );
-    }
-
-    #[test]
     fn nome_libonnxruntime_per_piattaforma_corretto() {
         let n = nome_libonnxruntime();
         if cfg!(target_os = "windows") {
@@ -2155,12 +1659,12 @@ mod test {
         let vault = crate::vault::VaultState::new(dir.path().to_path_buf());
         let rt = EmbeddingsState::new();
 
-        let dir_modello = percorso_modello(&vault);
+        let dir_modello = percorso_modello_in(vault.data_dir());
         std::fs::create_dir_all(&dir_modello).unwrap();
         std::fs::write(dir_modello.join("model.onnx"), b"contenuto-manomesso").unwrap();
         std::fs::write(dir_modello.join("tokenizer.json"), b"contenuto-manomesso").unwrap();
 
-        let lib_path = percorso_libonnxruntime(&vault);
+        let lib_path = percorso_libonnxruntime_in(vault.data_dir());
         std::fs::create_dir_all(lib_path.parent().unwrap()).unwrap();
         std::fs::write(&lib_path, b"binario-manomesso").unwrap();
 
@@ -2186,12 +1690,17 @@ mod test {
     }
 
     fn scrivi_fallito(data_dir: &Path, motivo: &str) {
+        scrivi_fallito_riparabile(data_dir, motivo, false);
+    }
+
+    fn scrivi_fallito_riparabile(data_dir: &Path, motivo: &str, riparabile: bool) {
         let record = crate::embeddings_stato::RecordStato {
             chiave: crate::embeddings_stato::ChiaveStato::corrente(),
             esito: crate::embeddings_stato::EsitoSalvato::Fallito {
                 motivo: motivo.into(),
                 dettaglio: Some("segnale 4".into()),
                 quando: "2026-12-05T10:00:00Z".into(),
+                riparabile,
             },
         };
         let percorso = data_dir.join("onnxruntime").join("stato-embeddings.json");
@@ -2226,12 +1735,205 @@ mod test {
     }
 
     #[test]
+    fn e_errore_integrita_riconosce_solo_il_messaggio_di_errore_integrita() {
+        let reale = errore_integrita("model.onnx", "/x/model.onnx", 3, "aa", "bb").to_string();
+        assert!(e_errore_integrita(&reale), "{reale}");
+        let da_verifica = verifica_sha256(b"abc", "00", "tokenizer.json", "origine").unwrap_err().to_string();
+        assert!(e_errore_integrita(&da_verifica), "{da_verifica}");
+        assert!(!e_errore_integrita("La CPU non supporta le istruzioni richieste dal modello."));
+        assert!(!e_errore_integrita("Modello non scaricato: scaricalo da Impostazioni."));
+        assert!(!e_errore_integrita(""));
+    }
+
+    #[test]
+    fn stato_fallito_riparabile_se_il_registro_lo_dice() {
+        let dir = tempfile::tempdir().unwrap();
+        prepara_file_finti(dir.path());
+        scrivi_fallito_riparabile(dir.path(), "Verifica integrità fallita per model.onnx: ...", true);
+        let rt = EmbeddingsState::new();
+
+        match calcola_stato(&rt, dir.path()) {
+            EmbeddingsStato::Fallito { riparabile, .. } => assert!(riparabile),
+            altro => panic!("atteso Fallito, ottenuto {altro:?}"),
+        }
+    }
+
+    #[test]
+    fn stato_fallito_non_riparabile_per_un_guasto_non_di_integrita() {
+        let dir = tempfile::tempdir().unwrap();
+        prepara_file_finti(dir.path());
+        scrivi_fallito(dir.path(), "La CPU non supporta le istruzioni richieste dal modello.");
+        let rt = EmbeddingsState::new();
+
+        match calcola_stato(&rt, dir.path()) {
+            EmbeddingsStato::Fallito { riparabile, .. } => assert!(!riparabile),
+            altro => panic!("atteso Fallito, ottenuto {altro:?}"),
+        }
+    }
+
+    // — «Ripara» —
+
+    use crate::embeddings_download::test::{
+        avvia_server, libero_sempre, registra_progressi, sorgenti_di_prova, Risposta,
+    };
+    use crate::embeddings_download::Opzioni;
+    use std::sync::atomic::Ordering;
+
+    /// Sorgenti di prova con la cartella dati di `dir`: il modello è
+    /// «model.onnx» nel percorso reale della cache, la libreria è già a posto.
+    fn sorgenti_ripara(dir: &Path, url: &str) -> crate::embeddings_download::Sorgenti {
+        let mut src = sorgenti_di_prova(dir, url, &[("model.onnx", b"modello buono")], b"lib", b"arc");
+        let cartella = percorso_modello_in(dir);
+        src.modello[0].dest = cartella.join("model.onnx");
+        src.runtime.lib_path = percorso_libonnxruntime_in(dir);
+        std::fs::create_dir_all(src.runtime.lib_path.parent().unwrap()).unwrap();
+        std::fs::write(&src.runtime.lib_path, b"lib").unwrap();
+        std::fs::create_dir_all(&cartella).unwrap();
+        std::fs::write(cartella.join("tokenizer.json"), b"tok").unwrap();
+        src
+    }
+
+    #[test]
+    fn ripara_riscarica_il_file_guasto_azzera_i_fallimenti_e_riporta_lo_stato() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = avvia_server(vec![Risposta::Corpo(b"modello buono".to_vec())]);
+        let src = sorgenti_ripara(dir.path(), &server.url);
+        std::fs::write(&src.modello[0].dest, b"CORROTTO").unwrap();
+        scrivi_fallito_riparabile(dir.path(), "Verifica integrità fallita per model.onnx: ...", true);
+        let rt = EmbeddingsState::new();
+        *rt.fallimento_sessione.lock().unwrap() = Some(crate::embeddings_stato::InfoFallimento {
+            motivo: "di sessione".into(),
+            dettaglio: None,
+            quando: "q".into(),
+            riparabile: false,
+        });
+        let (_e, progresso) = registra_progressi();
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let caricamenti = std::cell::Cell::new(0);
+
+        let stato = ripara_con(&rt, dir.path(), &src, &opz, &|| {
+            caricamenti.set(caricamenti.get() + 1);
+            // A questo punto fallimenti e record sono già azzerati.
+            assert!(crate::embeddings_stato::fallimento_corrente(&rt, dir.path()).is_none());
+            Ok(true)
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read(&src.modello[0].dest).unwrap(), b"modello buono");
+        assert_eq!(caricamenti.get(), 1, "dopo la riparazione il caricamento viene rifatto");
+        assert!(matches!(stato, EmbeddingsStato::Pronto { .. }), "{stato:?}");
+        assert!(!dir.path().join("onnxruntime").join("stato-embeddings.json").exists());
+        assert!(rt.flusso.try_lock().is_ok(), "il turno è rilasciato a fine riparazione");
+    }
+
+    #[test]
+    fn ripara_se_il_caricamento_fallisce_ancora_riporta_fallito_non_un_errore() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = sorgenti_ripara(dir.path(), "http://127.0.0.1:1/mai");
+        std::fs::write(&src.modello[0].dest, b"modello buono").unwrap(); // già integro
+        let rt = EmbeddingsState::new();
+        let (_e, progresso) = registra_progressi();
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+
+        let stato = ripara_con(&rt, dir.path(), &src, &opz, &|| {
+            scrivi_fallito(dir.path(), "La CPU non supporta le istruzioni richieste dal modello.");
+            Err(PapErrore::Generico("fallito".into()))
+        })
+        .unwrap();
+
+        assert!(matches!(stato, EmbeddingsStato::Fallito { riparabile: false, .. }), "{stato:?}");
+    }
+
+    #[test]
+    fn ripara_rifiuta_subito_se_un_caricamento_o_un_download_sono_in_corso() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = avvia_server(vec![Risposta::Corpo(b"modello buono".to_vec())]);
+        let src = sorgenti_ripara(dir.path(), &server.url);
+        std::fs::write(&src.modello[0].dest, b"CORROTTO").unwrap();
+        let rt = EmbeddingsState::new();
+        let (_e, progresso) = registra_progressi();
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let _turno_altrui = rt.flusso.lock().unwrap();
+
+        let err = ripara_con(&rt, dir.path(), &src, &opz, &|| panic!("non deve caricare")).unwrap_err();
+
+        assert_eq!(err.to_string(), "Caricamento del modello in corso: riprova tra qualche istante.");
+        assert_eq!(server.richieste.load(Ordering::SeqCst), 0, "nessun download");
+        assert_eq!(std::fs::read(&src.modello[0].dest).unwrap(), b"CORROTTO", "file non toccato");
+    }
+
+    #[test]
+    fn download_riscarica_il_file_guasto_e_azzera_anche_un_fallito_persistito() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = avvia_server(vec![Risposta::Corpo(b"modello buono".to_vec())]);
+        let src = sorgenti_ripara(dir.path(), &server.url);
+        std::fs::write(&src.modello[0].dest, b"CORROTTO").unwrap();
+        scrivi_fallito_riparabile(dir.path(), "Verifica integrità fallita per model.onnx: ...", true);
+        let rt = EmbeddingsState::new();
+        let (_e, progresso) = registra_progressi();
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+
+        let stato = scarica_e_aggiorna_stato_con(&rt, dir.path(), &src, &opz).unwrap();
+
+        assert!(matches!(stato, EmbeddingsStato::Pronto { .. }), "{stato:?}");
+        assert_eq!(std::fs::read(&src.modello[0].dest).unwrap(), b"modello buono");
+        assert_eq!(server.richieste.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn download_con_cache_integra_non_scarica_nulla_e_rifiuta_se_il_flusso_e_occupato() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = avvia_server(vec![Risposta::Corpo(b"mai richiesto".to_vec())]);
+        let src = sorgenti_ripara(dir.path(), &server.url);
+        std::fs::write(&src.modello[0].dest, b"modello buono").unwrap();
+        let rt = EmbeddingsState::new();
+        let (eventi, progresso) = registra_progressi();
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+
+        let stato = scarica_e_aggiorna_stato_con(&rt, dir.path(), &src, &opz).unwrap();
+        assert!(matches!(stato, EmbeddingsStato::Pronto { .. }), "{stato:?}");
+        assert_eq!(server.richieste.load(Ordering::SeqCst), 0);
+        assert!(eventi.lock().unwrap().is_empty());
+
+        let _turno = rt.flusso.lock().unwrap();
+        let err = scarica_e_aggiorna_stato_con(&rt, dir.path(), &src, &opz).unwrap_err();
+        assert_eq!(err.to_string(), "Caricamento del modello in corso: riprova tra qualche istante.");
+    }
+
+    // — log di ONNX Runtime —
+
+    #[test]
+    fn log_ort_solo_warning_e_superiori_con_il_livello_giusto() {
+        use ort::logging::LogLevel;
+        assert_eq!(livello_log_ort(LogLevel::Warning), Some(log::Level::Warn));
+        assert_eq!(livello_log_ort(LogLevel::Error), Some(log::Level::Error));
+        assert_eq!(livello_log_ort(LogLevel::Fatal), Some(log::Level::Error));
+        assert_eq!(livello_log_ort(LogLevel::Info), None);
+        assert_eq!(livello_log_ort(LogLevel::Verbose), None);
+    }
+
+    #[test]
+    fn log_ort_inoltrato_al_log_dell_app_con_target_onnxruntime() {
+        use ort::logging::LogLevel;
+        testing_logger::setup();
+        inoltra_log_ort(LogLevel::Warning, "cat", "id1", "file.cc:1", "kernel lento");
+        inoltra_log_ort(LogLevel::Info, "cat", "id1", "file.cc:2", "messaggio informativo");
+        testing_logger::validate(|righe| {
+            let ort: Vec<_> = righe.iter().filter(|r| r.target == "onnxruntime").collect();
+            assert_eq!(ort.len(), 1, "solo il warning passa");
+            assert_eq!(ort[0].level, log::Level::Warn);
+            assert!(ort[0].body.contains("kernel lento"));
+        });
+    }
+
+    #[test]
     fn stato_fallito_serializza_in_snake_case_per_il_frontend() {
         let v = serde_json::to_value(EmbeddingsStato::Fallito {
             model_id: MODEL_ID.into(),
             motivo: "m".into(),
             dettaglio: None,
             quando: "q".into(),
+            riparabile: true,
         })
         .unwrap();
         assert_eq!(v["stato"], "fallito");
@@ -2239,6 +1941,7 @@ mod test {
         assert_eq!(v["motivo"], "m");
         assert!(v["dettaglio"].is_null());
         assert_eq!(v["quando"], "q");
+        assert_eq!(v["riparabile"], true);
     }
 
     #[test]
@@ -2408,15 +2111,6 @@ mod test {
         std::fs::write(dir.path().join("model.onnx"), b"x").unwrap();
         // Manca tokenizer.json → false.
         assert!(!modello_completo(dir.path()));
-    }
-
-    #[test]
-    fn ort_release_filename_versione_consistente() {
-        // Sentinel: il filename ritorna la stessa ORT_VERSION (no drift).
-        let r = ort_release_filename().unwrap();
-        let (filename, _sub, _sha256_archivio, _sha256_lib_estratta) = r;
-        // Filename contiene sempre la versione configurata.
-        assert!(filename.contains(ORT_VERSION));
     }
 
     // ─────────── #458: verifica integrità SHA-256 ───────────
@@ -2862,267 +2556,6 @@ mod test {
         );
     }
 
-    // ─────────── #556: estrazione tar.gz — prefisso `./` + entry symlink ───────────
-    //
-    // Diagnosi verificata empiricamente scaricando ed aprendo
-    // `onnxruntime-osx-arm64-1.23.0.tgz` con questa stessa versione di `tar`
-    // (0.4.46): tutte le entry hanno prefisso `./`, che il confronto per
-    // stringa esatta di `path_in_archive` non gestiva (sintomo 1, la causa
-    // diretta del bug macOS #556). Indipendentemente, `lib/libonnxruntime.*`
-    // è spesso un symlink verso `libonnxruntime.*.<versione>`: leggerne il
-    // contenuto senza risolvere il link dà 0 byte (sintomo 2, riprodotto su
-    // Linux). Questo archivio sintetico riproduce ENTRAMBE le stranezze in
-    // un colpo solo.
-
-    /// Costruisce in memoria un tar.gz con:
-    /// - `./onnxruntime-test/lib/libonnxruntime.so.1.23.0` — file regolare,
-    ///   contenuto reale della "libreria";
-    /// - `./onnxruntime-test/lib/libonnxruntime.so` — symlink relativo verso
-    ///   `libonnxruntime.so.1.23.0` (stesso schema del tarball reale).
-    ///
-    /// Entrambe le entry hanno il prefisso `./` come nel tarball macOS reale.
-    fn tar_gz_sintetico_con_prefisso_e_symlink(contenuto_lib: &[u8]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
-
-        let mut header_file = tar::Header::new_gnu();
-        header_file.set_size(contenuto_lib.len() as u64);
-        header_file.set_mode(0o644);
-        header_file.set_cksum();
-        builder
-            .append_data(
-                &mut header_file,
-                "./onnxruntime-test/lib/libonnxruntime.so.1.23.0",
-                contenuto_lib,
-            )
-            .unwrap();
-
-        let mut header_link = tar::Header::new_gnu();
-        header_link.set_size(0);
-        header_link.set_mode(0o777);
-        header_link.set_entry_type(tar::EntryType::Symlink);
-        builder
-            .append_link(
-                &mut header_link,
-                "./onnxruntime-test/lib/libonnxruntime.so",
-                "libonnxruntime.so.1.23.0",
-            )
-            .unwrap();
-
-        let tar_bytes = builder.into_inner().unwrap();
-        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        enc.write_all(&tar_bytes).unwrap();
-        enc.finish().unwrap()
-    }
-
-    #[test]
-    fn estrai_da_tar_gz_risolve_prefisso_puntoslash_e_symlink() {
-        // Regressione #556: senza i due fix (normalizzazione `./` +
-        // risoluzione symlink) questo test falliva con "file non trovato
-        // nell'archivio" (sintomo 1) o produceva un file da 0 byte
-        // (sintomo 2, se solo la normalizzazione fosse stata applicata).
-        let contenuto = b"contenuto-fittizio-libonnxruntime";
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(contenuto);
-
-        // `path_in_archive`, come costruito da `ort_release_filename`: SENZA
-        // prefisso `./`, punta all'entry symlink (non al file reale).
-        let path_in_archive = "onnxruntime-test/lib/libonnxruntime.so";
-
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("libonnxruntime.so");
-
-        estrai_da_tar_gz(&archive, path_in_archive, &dest).unwrap();
-
-        let estratto = std::fs::read(&dest).unwrap();
-        assert_eq!(estratto, contenuto, "deve estrarre il contenuto REALE del target, non 0 byte");
-    }
-
-    #[test]
-    fn estrai_da_tar_gz_file_assente_errore_esplicito() {
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(b"x");
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("out");
-
-        let r = estrai_da_tar_gz(&archive, "percorso/inesistente", &dest);
-        assert!(r.is_err());
-        // Fix #575 (residuo): il messaggio verso l'utente è ora opaco (via
-        // `PapErrore::dominio`, coerente col resto del modulo) — il dettaglio
-        // grezzo "tar: file ... non trovato" finisce SOLO nel log, non più
-        // nel messaggio esposto (vedi `dominio_logga_dettaglio_file_assente`
-        // per la verifica del log).
-        assert!(r
-            .unwrap_err()
-            .to_string()
-            .contains("mancante o corrotto nell'archivio"));
-    }
-
-    /// Fix #575 (residuo): il ramo "file non trovato nell'archivio" di
-    /// `estrai_da_tar_gz` costruiva `PapErrore::Generico` a mano — nessuna
-    /// riga finiva mai nel log. Verifica che ora passi da `PapErrore::dominio`
-    /// (l'unico punto che chiama `log::error!`) controllando che la riga
-    /// coi dettagli grezzi arrivi davvero al logger, non solo che l'errore
-    /// sia `Generico(_)` (quel match da solo non distingue un errore
-    /// loggato da uno costruito a mano: `dominio()` produce anch'esso
-    /// `Generico`).
-    #[test]
-    fn dominio_logga_dettaglio_file_assente_in_tar() {
-        testing_logger::setup();
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(b"x");
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("out");
-
-        let r = estrai_da_tar_gz(&archive, "percorso/davvero/inesistente", &dest);
-        assert!(r.is_err());
-
-        testing_logger::validate(|righe| {
-            let trovata = righe.iter().any(|riga| {
-                riga.level == log::Level::Error
-                    && riga.body.contains("percorso/davvero/inesistente")
-                    && riga.body.contains("non trovato")
-            });
-            let corpi: Vec<&str> = righe.iter().map(|r| r.body.as_str()).collect();
-            assert!(
-                trovata,
-                "il dettaglio grezzo deve finire nel log, righe: {corpi:?}"
-            );
-        });
-    }
-
-    #[test]
-    fn estrai_libonnxruntime_su_errore_non_lascia_dest_parziale() {
-        // `estrai_libonnxruntime` (il wrapper pubblico, non `estrai_da_tar_gz`
-        // direttamente) deve estrarre atomicamente: su un archivio dove il
-        // path richiesto non esiste, `dest` non deve comparire sul
-        // filesystem né restare in uno stato parzialmente scritto — così un
-        // successivo `embeddings_download` non scambia un residuo per
-        // "libonnxruntime già scaricata" (vedi doc su `estrai_libonnxruntime`).
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(b"x");
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("libonnxruntime.so");
-
-        let r = estrai_libonnxruntime(&archive, "percorso/inesistente", &dest);
-        assert!(r.is_err());
-        assert!(!dest.exists(), "dest non deve esistere dopo un'estrazione fallita");
-        assert!(
-            fs::read_dir(dest_dir.path()).unwrap().next().is_none(),
-            "nessun file temporaneo residuo nella dest dir"
-        );
-    }
-
-    #[test]
-    fn estrai_libonnxruntime_su_successo_scrive_dest_definitiva() {
-        let contenuto = b"contenuto-fittizio-libonnxruntime";
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(contenuto);
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("libonnxruntime.so");
-
-        estrai_libonnxruntime(&archive, "onnxruntime-test/lib/libonnxruntime.so", &dest).unwrap();
-
-        assert_eq!(std::fs::read(&dest).unwrap(), contenuto);
-        // Solo il file finale, niente residui `.extract-partial`.
-        let file_nella_dir: Vec<_> = fs::read_dir(dest_dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(file_nella_dir, vec![std::ffi::OsString::from("libonnxruntime.so")]);
-    }
-
-    #[test]
-    fn normalizza_path_archivio_rimuove_prefisso_curdir() {
-        assert_eq!(
-            normalizza_path_archivio(Path::new("./a/b/c")),
-            PathBuf::from("a/b/c")
-        );
-        // Path già senza prefisso: invariato.
-        assert_eq!(
-            normalizza_path_archivio(Path::new("a/b/c")),
-            PathBuf::from("a/b/c")
-        );
-    }
-
-    #[test]
-    fn risolvi_path_relativo_link_nella_stessa_dir() {
-        let risolto = risolvi_path_relativo(
-            Path::new("onnxruntime-test/lib"),
-            Path::new("libonnxruntime.so.1.23.0"),
-        );
-        assert_eq!(risolto, PathBuf::from("onnxruntime-test/lib/libonnxruntime.so.1.23.0"));
-    }
-
-    #[test]
-    fn risolvi_path_relativo_gestisce_parent_dir() {
-        let risolto = risolvi_path_relativo(
-            Path::new("onnxruntime-test/lib"),
-            Path::new("../lib64/libonnxruntime.so"),
-        );
-        assert_eq!(risolto, PathBuf::from("onnxruntime-test/lib64/libonnxruntime.so"));
-    }
-
-    // ─────────── #575: round-trip download → estrazione → riavvio ───────────
-    //
-    // Il difetto sistematico: `verifica_artefatti_cache_su_disco` e
-    // `stage_lib_verificata` riusavano l'hash dell'ARCHIVIO (fix #458) per
-    // verificare il file GIÀ ESTRATTO in cache, ad ogni avvio. Un archivio
-    // compresso non può avere lo stesso SHA-256 del singolo file estratto al
-    // suo interno: il mismatch era sistematico al 100%. Questo test
-    // riproduce il ciclo completo con un fixture `.tar.gz` sintetico
-    // (nessun download reale) e sarebbe fallito PRIMA del fix perché
-    // `ort_release_filename()` ritornava un solo hash, riusato per entrambi
-    // gli usi.
-
-    #[test]
-    fn roundtrip_hash_archivio_e_hash_file_estratto_sono_diversi_e_indipendenti() {
-        // 1. "Download": archivio sintetico con lo stesso schema del
-        //    tarball onnxruntime reale (prefisso `./`, entry symlink) —
-        //    vedi `tar_gz_sintetico_con_prefisso_e_symlink`.
-        let contenuto_lib = b"contenuto-fittizio-libonnxruntime-estratta";
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(contenuto_lib);
-        let sha256_archivio = sha256_hex(&archive);
-
-        // 2. Verifica integrità dell'ARCHIVIO prima dell'estrazione (fix
-        //    #458, invariata da questa PR): deve passare con l'hash
-        //    dell'archivio.
-        verifica_sha256(&archive, &sha256_archivio, "archivio-test", "origine-test")
-            .expect("la verifica dell'archivio con il proprio hash deve passare");
-
-        // 3. "Estrazione": stesso codice di produzione (`estrai_libonnxruntime`,
-        //    che risolve il prefisso `./` e la catena di symlink, fix #556).
-        let dest_dir = tempfile::tempdir().unwrap();
-        let lib_path = dest_dir.path().join("libonnxruntime.so");
-        estrai_libonnxruntime(&archive, "onnxruntime-test/lib/libonnxruntime.so", &lib_path)
-            .expect("l'estrazione deve riuscire");
-        let bytes_estratti = std::fs::read(&lib_path).unwrap();
-        assert_eq!(bytes_estratti, contenuto_lib);
-
-        let sha256_file_estratto = sha256_hex(&bytes_estratti);
-
-        // 4. Causa radice #575: l'hash dell'archivio (contiene overhead
-        //    tar+gzip) NON PUÒ coincidere strutturalmente con l'hash del
-        //    singolo file che ne è stato estratto.
-        assert_ne!(
-            sha256_archivio, sha256_file_estratto,
-            "l'hash dell'archivio e quello del file estratto devono essere diversi per costruzione"
-        );
-
-        // 5. "Riavvio" — PRIMA del fix: `verifica_artefatti_cache_su_disco`
-        //    e `stage_lib_verificata` riverificavano il file estratto con
-        //    l'hash dell'ARCHIVIO. Riprodotto qui esplicitamente: deve
-        //    fallire SEMPRE, a riprova del difetto sistematico segnalato
-        //    nella #575.
-        let esito_bug_pre_fix =
-            verifica_sha256(&bytes_estratti, &sha256_archivio, "libonnxruntime", "origine-test");
-        assert!(
-            esito_bug_pre_fix.is_err(),
-            "riproduce il bug #575: verificare il file estratto con l'hash dell'archivio deve fallire sempre"
-        );
-
-        // 6. "Riavvio" — DOPO il fix: la ri-verifica usa l'hash del file
-        //    ESTRATTO (il secondo campo del ritorno di
-        //    `ort_release_filename`), che è quello coerente con i byte
-        //    effettivamente letti da disco ad ogni avvio.
-        verifica_sha256(&bytes_estratti, &sha256_file_estratto, "libonnxruntime", "origine-test")
-            .expect("con l'hash del file estratto la ri-verifica ad ogni avvio deve passare");
-    }
-
     // ─────────── #569: O_EXCL sui file temporanei ───────────
 
     #[cfg(unix)]
@@ -3161,112 +2594,5 @@ mod test {
         apri_tmp_symlink_safe(&tmp).expect("su path libero l'apertura deve riuscire");
 
         assert!(tmp.is_file());
-    }
-
-    fn zip_sintetico(voce: &str, contenuto: &[u8]) -> Vec<u8> {
-        use std::io::Write;
-        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let opzioni = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        w.start_file(voce, opzioni).unwrap();
-        w.write_all(contenuto).unwrap();
-        w.finish().unwrap().into_inner()
-    }
-
-    /// `estrai_da_zip` gira solo su Windows in produzione: senza questo
-    /// roundtrip la CI Linux non coprirebbe un cambio di API della crate
-    /// `zip` (major 8→9, #697) sul lookup per nome della voce.
-    #[test]
-    fn estrai_da_zip_estrae_la_voce_richiesta() {
-        let contenuto = b"contenuto-fittizio-onnxruntime-dll";
-        let voce = "onnxruntime-win-x64-1.23.0/lib/onnxruntime.dll";
-        let archive = zip_sintetico(voce, contenuto);
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("onnxruntime.dll.extract-partial");
-
-        estrai_da_zip(&archive, voce, &dest).expect("la voce presente deve essere estratta");
-
-        assert_eq!(std::fs::read(&dest).unwrap(), contenuto);
-    }
-
-    #[test]
-    fn estrai_da_zip_voce_assente_errore_senza_creare_il_file() {
-        let archive = zip_sintetico("altra/voce.dll", b"x");
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("onnxruntime.dll.extract-partial");
-
-        let r = estrai_da_zip(
-            &archive,
-            "onnxruntime-win-x64-1.23.0/lib/onnxruntime.dll",
-            &dest,
-        );
-
-        assert!(r.is_err(), "una voce assente deve dare errore");
-        assert!(!dest.exists(), "voce assente: nessun file creato");
-    }
-
-    #[test]
-    fn estrai_libonnxruntime_residuo_regolare_non_blocca_estrazione_successiva() {
-        // Fix #569: un `.extract-partial` residuo — lasciato da un
-        // tentativo precedente interrotto a metà (crash, I/O fallito) —
-        // NON deve bloccare per sempre il prossimo tentativo con
-        // `AlreadyExists`, dato che ora si usa `create_new`.
-        let contenuto = b"contenuto-fittizio-libonnxruntime";
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(contenuto);
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("libonnxruntime.so");
-        let dest_tmp = dest.with_extension("extract-partial");
-        std::fs::write(&dest_tmp, b"residuo-di-un-tentativo-precedente").unwrap();
-
-        estrai_libonnxruntime(&archive, "onnxruntime-test/lib/libonnxruntime.so", &dest).unwrap();
-
-        assert_eq!(std::fs::read(&dest).unwrap(), contenuto);
-    }
-
-    #[test]
-    fn estrai_libonnxruntime_errore_con_residuo_regolare_pulisce_dest_tmp() {
-        // Un residuo pre-esistente non deve nemmeno sopravvivere a
-        // un'estrazione fallita: il ramo d'errore ripulisce `dest_tmp`
-        // esattamente come nel caso senza residuo.
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(b"x");
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("libonnxruntime.so");
-        let dest_tmp = dest.with_extension("extract-partial");
-        std::fs::write(&dest_tmp, b"residuo").unwrap();
-
-        let r = estrai_libonnxruntime(&archive, "percorso/inesistente", &dest);
-        assert!(r.is_err());
-        assert!(!dest.exists());
-        assert!(
-            fs::read_dir(dest_dir.path()).unwrap().next().is_none(),
-            "il residuo pre-esistente deve essere ripulito, non lasciato sul filesystem"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn estrai_libonnxruntime_residuo_symlink_non_scrive_attraverso_il_link() {
-        // Fix #569 (il caso di sicurezza vero e proprio): un
-        // `.extract-partial` PRE-PIAZZATO come symlink verso un path
-        // ESTERNO alla dest dir (attacker-controlled) non deve essere
-        // seguito da `create_new` — il contenuto estratto deve finire
-        // SOLO in `dest`, MAI scritto attraverso il link nel bersaglio.
-        let contenuto = b"contenuto-fittizio-libonnxruntime";
-        let archive = tar_gz_sintetico_con_prefisso_e_symlink(contenuto);
-        let dest_dir = tempfile::tempdir().unwrap();
-        let dest = dest_dir.path().join("libonnxruntime.so");
-        let dest_tmp = dest.with_extension("extract-partial");
-
-        let fuori_dir = tempfile::tempdir().unwrap();
-        let bersaglio_esterno = fuori_dir.path().join("scrittura-non-autorizzata");
-        std::os::unix::fs::symlink(&bersaglio_esterno, &dest_tmp).unwrap();
-
-        estrai_libonnxruntime(&archive, "onnxruntime-test/lib/libonnxruntime.so", &dest).unwrap();
-
-        assert_eq!(std::fs::read(&dest).unwrap(), contenuto, "il contenuto deve arrivare in dest");
-        assert!(
-            !bersaglio_esterno.exists(),
-            "il bersaglio del symlink pre-piazzato non deve mai essere scritto"
-        );
     }
 }
