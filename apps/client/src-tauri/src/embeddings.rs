@@ -252,14 +252,11 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 /// sollevavano costruivano `PapErrore::Generico(...)` direttamente invece di
 /// passare da `PapErrore::dominio(...)` (l'unico punto che chiama
 /// `log::error!`, vedi `errore.rs`).
-/// Inizio fisso del messaggio di integrità: è ciò che distingue un guasto
-/// «riparabile» (file in cache corrotto) da un altro errore di caricamento.
-const PREFISSO_ERRORE_INTEGRITA: &str = "Verifica integrità fallita per";
-
-/// `true` se `messaggio` è un errore di integrità prodotto da
-/// `errore_integrita`: il fallimento si risolve riscaricando i file.
-pub(crate) fn e_errore_integrita(messaggio: &str) -> bool {
-    messaggio.starts_with(PREFISSO_ERRORE_INTEGRITA)
+/// `true` se l'errore è un mismatch di integrità di un file in cache
+/// (`PapErrore::Integrita`): si risolve riscaricando i file, quindi la UI
+/// offre «Ripara». Classificazione strutturale: nessun confronto di testo.
+pub(crate) fn e_errore_riparabile(errore: &PapErrore) -> bool {
+    matches!(errore, PapErrore::Integrita(_))
 }
 
 pub(crate) fn errore_integrita(
@@ -273,8 +270,8 @@ pub(crate) fn errore_integrita(
         "Verifica integrità fallita per {nome_file} — origine: {origine}, \
          dimensione: {dimensione} byte, hash atteso: {atteso}, hash calcolato: {calcolato}"
     );
-    PapErrore::Generico(format!(
-        "{PREFISSO_ERRORE_INTEGRITA} {nome_file}: l'hash SHA-256 non corrisponde \
+    PapErrore::Integrita(format!(
+        "Verifica integrità fallita per {nome_file}: l'hash SHA-256 non corrisponde \
          a quello atteso. Il file potrebbe essere stato manomesso, corrotto o \
          sostituito; operazione interrotta."
     ))
@@ -500,15 +497,15 @@ fn verifica_base_privata(runtime_dir: &Path, base: &Path) -> Result<(), PapError
     // `ort_release_filename`).
     if meta.file_type().is_symlink() {
         return Err(PapErrore::dominio(
-            "Verifica integrità fallita per la directory privata di libonnxruntime: è un \
-             symlink, non una directory reale; operazione interrotta.",
+            "Cartella privata della libreria non sicura: è un collegamento simbolico, non \
+             una cartella reale. Operazione interrotta per sicurezza.",
             format!("directory privata {}: è un symlink", base.display()),
         ));
     }
     if !meta.is_dir() {
         return Err(PapErrore::dominio(
-            "Verifica integrità fallita per la directory privata di libonnxruntime: non è \
-             una directory; operazione interrotta.",
+            "Cartella privata della libreria non sicura: al suo posto c'è un file, non una \
+             cartella. Operazione interrotta per sicurezza.",
             format!("directory privata {}: non è una directory", base.display()),
         ));
     }
@@ -520,8 +517,8 @@ fn verifica_base_privata(runtime_dir: &Path, base: &Path) -> Result<(), PapError
         let uid_atteso = uid_corrente(runtime_dir)?;
         if meta.uid() != uid_atteso {
             return Err(PapErrore::dominio(
-                "Verifica integrità fallita per la directory privata di libonnxruntime: \
-                 proprietario inatteso; operazione interrotta.",
+                "Cartella privata della libreria non sicura: appartiene a un altro utente. \
+                 Operazione interrotta per sicurezza.",
                 format!(
                     "directory privata {}: proprietario inatteso (uid {}, atteso {})",
                     base.display(),
@@ -533,8 +530,8 @@ fn verifica_base_privata(runtime_dir: &Path, base: &Path) -> Result<(), PapError
         let mode = meta.permissions().mode() & 0o777;
         if mode != 0o700 {
             return Err(PapErrore::dominio(
-                "Verifica integrità fallita per la directory privata di libonnxruntime: \
-                 permessi inattesi; operazione interrotta.",
+                "Cartella privata della libreria non sicura: i permessi non sono quelli attesi. \
+                 Operazione interrotta per sicurezza.",
                 format!(
                     "directory privata {}: permessi {mode:o} inattesi (atteso 700)",
                     base.display()
@@ -1735,14 +1732,44 @@ mod test {
     }
 
     #[test]
-    fn e_errore_integrita_riconosce_solo_il_messaggio_di_errore_integrita() {
-        let reale = errore_integrita("model.onnx", "/x/model.onnx", 3, "aa", "bb").to_string();
-        assert!(e_errore_integrita(&reale), "{reale}");
-        let da_verifica = verifica_sha256(b"abc", "00", "tokenizer.json", "origine").unwrap_err().to_string();
-        assert!(e_errore_integrita(&da_verifica), "{da_verifica}");
-        assert!(!e_errore_integrita("La CPU non supporta le istruzioni richieste dal modello."));
-        assert!(!e_errore_integrita("Modello non scaricato: scaricalo da Impostazioni."));
-        assert!(!e_errore_integrita(""));
+    fn e_errore_riparabile_solo_per_il_mismatch_di_integrita() {
+        let reale = errore_integrita("model.onnx", "/x/model.onnx", 3, "aa", "bb");
+        assert!(e_errore_riparabile(&reale));
+        let da_verifica = verifica_sha256(b"abc", "00", "tokenizer.json", "origine").unwrap_err();
+        assert!(e_errore_riparabile(&da_verifica));
+        assert!(!e_errore_riparabile(&PapErrore::Generico("La CPU non supporta le istruzioni.".into())));
+        // Anche un testo identico a quello di integrità, se non è l'errore tipizzato, non conta.
+        assert!(!e_errore_riparabile(&PapErrore::Generico("Verifica integrità fallita per x".into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guardia_cartella_privata_non_e_riparabile_e_non_parla_di_integrita_dei_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_dir = dir.path().join("rt");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+
+        // Permessi larghi
+        let base = runtime_dir.join(NOME_BASE_PRIVATA);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let larghi = base_privata_hardened(&runtime_dir).unwrap_err();
+        // Symlink
+        std::fs::remove_dir_all(&base).unwrap();
+        std::os::unix::fs::symlink(dir.path(), &base).unwrap();
+        let symlink = base_privata_hardened(&runtime_dir).unwrap_err();
+        // File al posto della cartella
+        std::fs::remove_file(&base).unwrap();
+        std::fs::write(&base, b"x").unwrap();
+        let file = base_privata_hardened(&runtime_dir).unwrap_err();
+
+        for e in [larghi, symlink, file] {
+            assert!(!e_errore_riparabile(&e), "{e}");
+            let msg = e.to_string();
+            assert!(msg.starts_with("Cartella privata della libreria non sicura"), "{msg}");
+            assert!(!msg.contains("integrità") && !msg.contains("Ripara"), "{msg}");
+        }
     }
 
     #[test]
@@ -1808,7 +1835,7 @@ mod test {
             riparabile: false,
         });
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: crate::embeddings_download::DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
         let caricamenti = std::cell::Cell::new(0);
 
         let stato = ripara_con(&rt, dir.path(), &src, &opz, &|| {
@@ -1833,7 +1860,7 @@ mod test {
         std::fs::write(&src.modello[0].dest, b"modello buono").unwrap(); // già integro
         let rt = EmbeddingsState::new();
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: crate::embeddings_download::DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let stato = ripara_con(&rt, dir.path(), &src, &opz, &|| {
             scrivi_fallito(dir.path(), "La CPU non supporta le istruzioni richieste dal modello.");
@@ -1852,7 +1879,7 @@ mod test {
         std::fs::write(&src.modello[0].dest, b"CORROTTO").unwrap();
         let rt = EmbeddingsState::new();
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: crate::embeddings_download::DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
         let _turno_altrui = rt.flusso.lock().unwrap();
 
         let err = ripara_con(&rt, dir.path(), &src, &opz, &|| panic!("non deve caricare")).unwrap_err();
@@ -1871,7 +1898,7 @@ mod test {
         scrivi_fallito_riparabile(dir.path(), "Verifica integrità fallita per model.onnx: ...", true);
         let rt = EmbeddingsState::new();
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: crate::embeddings_download::DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let stato = scarica_e_aggiorna_stato_con(&rt, dir.path(), &src, &opz).unwrap();
 
@@ -1888,7 +1915,7 @@ mod test {
         std::fs::write(&src.modello[0].dest, b"modello buono").unwrap();
         let rt = EmbeddingsState::new();
         let (eventi, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: crate::embeddings_download::DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let stato = scarica_e_aggiorna_stato_con(&rt, dir.path(), &src, &opz).unwrap();
         assert!(matches!(stato, EmbeddingsStato::Pronto { .. }), "{stato:?}");
@@ -2461,8 +2488,8 @@ mod test {
         let r = base_privata_hardened(&runtime_dir);
         assert!(r.is_err());
         let msg = r.unwrap_err().to_string();
-        assert!(msg.contains("integrità"), "msg: {msg}");
-        assert!(msg.contains("symlink"), "msg: {msg}");
+        assert!(msg.contains("non sicura"), "msg: {msg}");
+        assert!(msg.contains("collegamento simbolico"), "msg: {msg}");
     }
 
     #[cfg(unix)]
@@ -2480,7 +2507,7 @@ mod test {
         let r = base_privata_hardened(&runtime_dir);
         assert!(r.is_err());
         let msg = r.unwrap_err().to_string();
-        assert!(msg.contains("integrità"), "msg: {msg}");
+        assert!(msg.contains("non sicura"), "msg: {msg}");
         assert!(msg.contains("permessi"), "msg: {msg}");
     }
 
@@ -2495,7 +2522,7 @@ mod test {
 
         let r = base_privata_hardened(&runtime_dir);
         assert!(r.is_err());
-        assert!(r.unwrap_err().to_string().contains("integrità"));
+        assert!(r.unwrap_err().to_string().contains("non sicura"));
     }
 
     // ─── M1 (review post-merge PR #589, CWE-209): il messaggio utente non

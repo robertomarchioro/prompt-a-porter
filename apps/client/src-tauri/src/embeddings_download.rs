@@ -19,7 +19,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -66,6 +66,16 @@ const DIM_STIMATA_LIBRERIA_ORT: u64 = 40 * MB;
 const MARGINE_SPAZIO: u64 = 50 * MB;
 
 const EVENTO_PROGRESSO_OGNI_BYTE: u64 = 256 * 1024;
+
+/// Un file non può superare questo multiplo della dimensione attesa: un
+/// server che continua a mandare dati oltre il limite viene interrotto subito.
+const FATTORE_LIMITE_DIMENSIONE: u64 = 2;
+/// Durata massima complessiva di UN tentativo di download (a prescindere dal
+/// timeout di lettura per singolo blocco): un server che gocciola byte non può
+/// tenere vivo il download all'infinito. Generosa: ~120 MB a 150 KB/s.
+pub(crate) const DURATA_MASSIMA_TENTATIVO: Duration = Duration::from_secs(15 * 60);
+/// Redirect seguiti al massimo (HF e GitHub rimandano a una CDN).
+const REDIRECT_MASSIMI: u32 = 5;
 
 // ─────────── Modello dei dati ───────────
 
@@ -143,6 +153,11 @@ pub(crate) struct Opzioni<'a> {
     pub attesa_riprova: Duration,
     /// Spazio libero (byte) sul volume che contiene il percorso.
     pub spazio_libero: &'a dyn Fn(&Path) -> std::io::Result<u64>,
+    /// Durata massima complessiva di un tentativo.
+    pub durata_massima: Duration,
+    /// `false` in produzione: un redirect deve puntare a https. `true` solo nei
+    /// test, dove i server locali parlano http.
+    pub redirect_http_ammessi: bool,
 }
 
 impl<'a> Opzioni<'a> {
@@ -151,6 +166,8 @@ impl<'a> Opzioni<'a> {
             progresso,
             attesa_riprova: ATTESA_PRIMA_DEL_RIPROVO,
             spazio_libero: &spazio_libero_reale,
+            durata_massima: DURATA_MASSIMA_TENTATIVO,
+            redirect_http_ammessi: false,
         }
     }
 }
@@ -375,13 +392,54 @@ fn agente_http() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(TIMEOUT_CONNESSIONE_SEC))
         .timeout_read(Duration::from_secs(TIMEOUT_LETTURA_SEC))
+        // I redirect si seguono a mano in `apri_risposta`, per poter imporre https.
+        .redirects(0)
         .build()
 }
 
 /// Avvia la richiesta GET e classifica l'errore. Il testo mostrato all'utente
 /// non contiene URL né codici: il dettaglio tecnico va solo nel log.
-fn apri_risposta(url: &str) -> Result<ureq::Response, ErroreTentativo> {
-    match agente_http().get(url).call() {
+fn apri_risposta(url_iniziale: &str, http_ammesso: bool) -> Result<ureq::Response, ErroreTentativo> {
+    let agente = agente_http();
+    let mut url = url_iniziale.to_string();
+    for _ in 0..=REDIRECT_MASSIMI {
+        let risposta = apri_una_risposta(&agente, &url)?;
+        if !(300..400).contains(&risposta.status()) {
+            return Ok(risposta);
+        }
+        url = prossimo_url(&url, &risposta, http_ammesso)?;
+    }
+    Err(ErroreTentativo::definitivo(PapErrore::dominio(
+        "Il server del modello di embedding ha reindirizzato troppe volte.",
+        format!("più di {REDIRECT_MASSIMI} redirect — {url_iniziale}"),
+    )))
+}
+
+/// Destinazione di un redirect, risolta rispetto all'URL corrente. Deve essere
+/// https (salvo `http_ammesso`, solo test): un redirect verso http non si segue.
+fn prossimo_url(
+    corrente: &str,
+    risposta: &ureq::Response,
+    http_ammesso: bool,
+) -> Result<String, ErroreTentativo> {
+    let rifiuta = |motivo: &str| {
+        ErroreTentativo::definitivo(PapErrore::dominio(
+            "Il server del modello di embedding ha indicato un indirizzo non sicuro. Operazione interrotta.",
+            format!("redirect rifiutato ({motivo}) — da {corrente}"),
+        ))
+    };
+    let location = risposta.header("Location").ok_or_else(|| rifiuta("senza Location"))?;
+    let base = url::Url::parse(corrente).map_err(|_| rifiuta("URL corrente non valido"))?;
+    let destinazione = base.join(location).map_err(|_| rifiuta("Location non valida"))?;
+    let schema_ok = destinazione.scheme() == "https" || (http_ammesso && destinazione.scheme() == "http");
+    if !schema_ok {
+        return Err(rifiuta(&format!("schema {}", destinazione.scheme())));
+    }
+    Ok(destinazione.to_string())
+}
+
+fn apri_una_risposta(agente: &ureq::Agent, url: &str) -> Result<ureq::Response, ErroreTentativo> {
+    match agente.get(url).call() {
         Ok(r) => Ok(r),
         Err(ureq::Error::Status(codice, _)) => {
             let errore = PapErrore::dominio(
@@ -412,6 +470,8 @@ struct Richiesta<'a> {
     sha256: &'a str,
     indice: usize,
     totale: usize,
+    /// Byte massimi accettati per questo file.
+    limite_byte: u64,
 }
 
 fn emetti(opz: &Opzioni<'_>, r: &Richiesta<'_>, bytes: u64, total: Option<u64>) {
@@ -433,8 +493,12 @@ fn tentativo_di_download(
     opz: &Opzioni<'_>,
 ) -> Result<(File, u64), ErroreTentativo> {
     let mut out = apri_tmp_symlink_safe(dest_tmp).map_err(ErroreTentativo::definitivo)?;
-    let risposta = apri_risposta(r.url)?;
+    let inizio = Instant::now();
+    let risposta = apri_risposta(r.url, opz.redirect_http_ammessi)?;
     let total: Option<u64> = risposta.header("Content-Length").and_then(|s| s.parse().ok());
+    if total.is_some_and(|t| t > r.limite_byte) {
+        return Err(troppo_grande(r, total.unwrap_or(0)));
+    }
     let mut reader = risposta.into_reader();
     let mut buf = [0u8; 64 * 1024];
     let mut acc: u64 = 0;
@@ -459,6 +523,20 @@ fn tentativo_di_download(
         })?;
         hasher.update(&buf[..n]);
         acc += n as u64;
+        // Limiti complessivi: finali (non si ritenta), il temporaneo lo toglie il chiamante.
+        if acc > r.limite_byte {
+            return Err(troppo_grande(r, acc));
+        }
+        if inizio.elapsed() > opz.durata_massima {
+            return Err(ErroreTentativo::definitivo(PapErrore::dominio(
+                "Il download del modello di embedding è troppo lento e viene interrotto. Riprova più tardi.",
+                format!(
+                    "durata massima di {} s superata dopo {acc} byte — {}",
+                    opz.durata_massima.as_secs(),
+                    r.url
+                ),
+            )));
+        }
         if acc - ultimo_evento >= EVENTO_PROGRESSO_OGNI_BYTE {
             emetti(opz, r, acc, total);
             ultimo_evento = acc;
@@ -500,6 +578,13 @@ fn tentativo_di_download(
         ))
     })?;
     Ok((out, acc))
+}
+
+fn troppo_grande(r: &Richiesta<'_>, byte: u64) -> ErroreTentativo {
+    ErroreTentativo::definitivo(PapErrore::dominio(
+        "Il file del modello di embedding è più grande del previsto: download interrotto.",
+        format!("{} supera il limite di {} byte (visti {byte}) — {}", r.nome, r.limite_byte, r.url),
+    ))
 }
 
 /// Guardia RAII: rimuove il file temporaneo su OGNI uscita (successo, errore,
@@ -546,6 +631,17 @@ fn scarica_verificato(
     }
 }
 
+/// Su Windows un file tenuto aperto da un altro processo (o da una Session
+/// caricata) non si può sostituire: l'errore grezzo del sistema non aiuta,
+/// quindi si indica cosa fare. Altrove resta il messaggio di base.
+pub(crate) fn messaggio_sostituzione(errore: &std::io::Error, base: &str) -> String {
+    if cfg!(windows) && errore.kind() == std::io::ErrorKind::PermissionDenied {
+        format!("{base} Un file è in uso: chiudi e riapri l'app, poi premi Ripara.")
+    } else {
+        base.to_string()
+    }
+}
+
 fn crea_cartella(path: &Path, messaggio: &str) -> Result<(), PapErrore> {
     fs::create_dir_all(path).map_err(|e| {
         PapErrore::dominio(messaggio, format!("{e} — percorso: {}", path.display()))
@@ -564,12 +660,19 @@ fn scarica_modello(
     }
     let dest_tmp = art.dest.with_extension("download-partial");
     let _tmp = FileTemporaneo(dest_tmp.clone());
-    let r = Richiesta { url: &art.url, nome: &art.nome, sha256: &art.sha256, indice, totale };
+    let r = Richiesta {
+        url: &art.url,
+        nome: &art.nome,
+        sha256: &art.sha256,
+        indice,
+        totale,
+        limite_byte: art.dim_stimata * FATTORE_LIMITE_DIMENSIONE,
+    };
     let (file, _) = scarica_verificato(&r, &dest_tmp, opz)?;
     drop(file);
     fs::rename(&dest_tmp, &art.dest).map_err(|e| {
         PapErrore::dominio(
-            "Impossibile spostare il modello di embedding scaricato nella posizione finale.",
+            messaggio_sostituzione(&e, "Impossibile spostare il modello di embedding scaricato nella posizione finale."),
             format!("{e} — da: {} a: {}", dest_tmp.display(), art.dest.display()),
         )
     })
@@ -602,6 +705,7 @@ fn scarica_runtime(
         sha256: &art.sha256_archivio,
         indice,
         totale,
+        limite_byte: DIM_STIMATA_ARCHIVIO_ORT * FATTORE_LIMITE_DIMENSIONE,
     };
     let (archivio, _) = scarica_verificato(&r, &tmp_path, opz)?;
     estrai_libonnxruntime(&archivio, &art.path_in_archivio, &art.lib_path)?;
@@ -783,6 +887,10 @@ pub(crate) mod test {
         Stato(u16),
         /// Dichiara `dichiarata` byte ma ne invia solo `inviati`, poi chiude.
         Troncata { dichiarata: usize, inviati: Vec<u8> },
+        /// 302 con `Location` verso l'URL dato.
+        Redirect(String),
+        /// Dichiara `dichiarata` byte e ne invia uno ogni `pausa_ms`.
+        Lenta { dichiarata: usize, pausa_ms: u64 },
     }
 
     /// Server HTTP minimale su localhost: serve le risposte in ordine, una per
@@ -815,15 +923,33 @@ pub(crate) mod test {
                         }
                     }
                 }
+                let mut location = String::new();
+                let mut lenta = None;
                 let (codice, dichiarata, corpo): (u16, usize, Vec<u8>) = match risposta {
                     Risposta::Corpo(c) => (200, c.len(), c),
                     Risposta::Stato(s) => (s, 0, Vec::new()),
                     Risposta::Troncata { dichiarata, inviati } => (200, dichiarata, inviati),
+                    Risposta::Redirect(dove) => {
+                        location = format!("Location: {dove}\r\n");
+                        (302, 0, Vec::new())
+                    }
+                    Risposta::Lenta { dichiarata, pausa_ms } => {
+                        lenta = Some(pausa_ms);
+                        (200, dichiarata, Vec::new())
+                    }
                 };
                 let testa = format!(
-                    "HTTP/1.1 {codice} X\r\nContent-Length: {dichiarata}\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 {codice} X\r\n{location}Content-Length: {dichiarata}\r\nConnection: close\r\n\r\n"
                 );
                 let _ = sock.write_all(testa.as_bytes());
+                if let Some(pausa_ms) = lenta {
+                    for _ in 0..400 {
+                        std::thread::sleep(Duration::from_millis(pausa_ms));
+                        if sock.write_all(b"x").is_err() || sock.flush().is_err() {
+                            break;
+                        }
+                    }
+                }
                 let _ = sock.write_all(&corpo);
                 let _ = sock.flush();
             }
@@ -860,7 +986,7 @@ pub(crate) mod test {
         let server = avvia_server(vec![Risposta::Corpo(contenuto.clone())]);
         let art = artefatto(&server.url, dir.path().join("m/model.onnx"), &contenuto);
         let (eventi, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         scarica_modello(&art, 1, 2, &opz).unwrap();
 
@@ -882,7 +1008,7 @@ pub(crate) mod test {
             let server = avvia_server(vec![Risposta::Stato(transitorio), Risposta::Corpo(contenuto.clone())]);
             let art = artefatto(&server.url, dir.path().join("model.onnx"), &contenuto);
             let (_e, progresso) = registra_progressi();
-            let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+            let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
             scarica_modello(&art, 1, 1, &opz).unwrap_or_else(|e| panic!("HTTP {transitorio}: {e}"));
 
@@ -901,7 +1027,7 @@ pub(crate) mod test {
         ]);
         let art = artefatto(&server.url, dir.path().join("model.onnx"), &contenuto);
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         scarica_modello(&art, 1, 1, &opz).unwrap();
 
@@ -919,7 +1045,7 @@ pub(crate) mod test {
         ]);
         let art = artefatto(&server.url, dir.path().join("model.onnx"), &buono);
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         scarica_modello(&art, 1, 1, &opz).unwrap();
 
@@ -937,7 +1063,7 @@ pub(crate) mod test {
         ]);
         let art = artefatto(&server.url, dir.path().join("model.onnx"), &buono);
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
 
@@ -954,7 +1080,7 @@ pub(crate) mod test {
             let server = avvia_server(vec![Risposta::Stato(codice), Risposta::Corpo(b"x".to_vec())]);
             let art = artefatto(&server.url, dir.path().join("model.onnx"), b"x");
             let (_e, progresso) = registra_progressi();
-            let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+            let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
             let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
 
@@ -975,7 +1101,7 @@ pub(crate) mod test {
         ]);
         let art = artefatto(&server.url, dir.path().join("model.onnx"), b"x");
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
 
@@ -992,7 +1118,7 @@ pub(crate) mod test {
         let url = format!("http://127.0.0.1:{porta}/file");
         let art = artefatto(&url, dir.path().join("model.onnx"), b"x");
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
 
@@ -1013,13 +1139,167 @@ pub(crate) mod test {
             // Residuo ostile: symlink sul percorso temporaneo.
             std::os::unix::fs::symlink(&bersaglio, art.dest.with_extension("download-partial")).unwrap();
             let (_e, progresso) = registra_progressi();
-            let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+            let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
             scarica_modello(&art, 1, 1, &opz).unwrap();
 
             assert!(!bersaglio.exists(), "il bersaglio del symlink non deve mai essere scritto");
             assert_eq!(fs::read(&art.dest).unwrap(), contenuto);
         }
+    }
+
+    // — limiti complessivi e redirect —
+
+    fn opzioni_di_prova<'a>(
+        progresso: &'a dyn Fn(ProgressDownload),
+        durata_massima: Duration,
+        redirect_http_ammessi: bool,
+    ) -> Opzioni<'a> {
+        Opzioni {
+            progresso,
+            attesa_riprova: Duration::ZERO,
+            spazio_libero: &libero_sempre,
+            durata_massima,
+            redirect_http_ammessi,
+        }
+    }
+
+    #[test]
+    fn file_oltre_il_doppio_della_dimensione_attesa_si_interrompe_subito_senza_riprovare() {
+        let dir = tempfile::tempdir().unwrap();
+        // dim_stimata = 1 MB → limite 2 MB; il server ne manda 5, senza Content-Length onesto
+        // non serve: il tetto scatta comunque a stream in corso.
+        let grande = vec![9u8; 5 * 1024 * 1024];
+        let server = avvia_server(vec![
+            Risposta::Troncata { dichiarata: 64 * 1024 * 1024, inviati: grande },
+            Risposta::Corpo(b"x".to_vec()),
+        ]);
+        let art = artefatto(&server.url, dir.path().join("model.onnx"), b"x");
+        let (eventi, progresso) = registra_progressi();
+        let opz = opzioni_di_prova(&progresso, DURATA_MASSIMA_TENTATIVO, true);
+
+        let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
+
+        assert!(err.contains("più grande del previsto"), "{err}");
+        assert_eq!(server.richieste.load(Ordering::SeqCst), 1, "finale: nessun secondo tentativo");
+        assert!(!art.dest.exists());
+        assert!(!art.dest.with_extension("download-partial").exists());
+        let massimo = eventi.lock().unwrap().iter().map(|e| e.bytes).max().unwrap_or(0);
+        assert!(massimo <= 3 * 1024 * 1024, "interrotto presto, non a fine stream: {massimo}");
+    }
+
+    #[test]
+    fn content_length_oltre_il_limite_e_rifiutato_prima_di_leggere_il_corpo() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = avvia_server(vec![Risposta::Troncata { dichiarata: 100 * 1024 * 1024, inviati: vec![] }]);
+        let art = artefatto(&server.url, dir.path().join("model.onnx"), b"x");
+        let (eventi, progresso) = registra_progressi();
+        let opz = opzioni_di_prova(&progresso, DURATA_MASSIMA_TENTATIVO, true);
+
+        let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
+
+        assert!(err.contains("più grande del previsto"), "{err}");
+        assert_eq!(server.richieste.load(Ordering::SeqCst), 1);
+        assert!(eventi.lock().unwrap().is_empty());
+        assert!(!art.dest.with_extension("download-partial").exists());
+    }
+
+    #[test]
+    fn server_che_gocciola_byte_supera_la_durata_massima_ed_e_finale() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = avvia_server(vec![
+            Risposta::Lenta { dichiarata: 1024 * 1024, pausa_ms: 40 },
+            Risposta::Corpo(b"x".to_vec()),
+        ]);
+        let art = artefatto(&server.url, dir.path().join("model.onnx"), b"x");
+        let (_e, progresso) = registra_progressi();
+        let opz = opzioni_di_prova(&progresso, Duration::from_millis(300), true);
+        let inizio = Instant::now();
+
+        let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
+
+        assert!(err.contains("troppo lento"), "{err}");
+        assert!(inizio.elapsed() < Duration::from_secs(10));
+        assert_eq!(server.richieste.load(Ordering::SeqCst), 1, "finale: nessun secondo tentativo");
+        assert!(!art.dest.exists());
+        assert!(!art.dest.with_extension("download-partial").exists());
+    }
+
+    #[test]
+    fn redirect_verso_http_e_rifiutato_in_produzione_senza_seguirlo() {
+        let dir = tempfile::tempdir().unwrap();
+        let destinazione = avvia_server(vec![Risposta::Corpo(b"x".to_vec())]);
+        let origine = avvia_server(vec![Risposta::Redirect(destinazione.url.clone())]);
+        let art = artefatto(&origine.url, dir.path().join("model.onnx"), b"x");
+        let (_e, progresso) = registra_progressi();
+        // `redirect_http_ammessi: false` è il comportamento reale.
+        let opz = opzioni_di_prova(&progresso, DURATA_MASSIMA_TENTATIVO, false);
+
+        let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
+
+        assert!(err.contains("indirizzo non sicuro"), "{err}");
+        assert!(!err.contains("127.0.0.1"), "{err}");
+        assert_eq!(destinazione.richieste.load(Ordering::SeqCst), 0, "il redirect http non si segue");
+        assert_eq!(origine.richieste.load(Ordering::SeqCst), 1, "finale: nessun riprovo");
+        assert!(!art.dest.exists());
+    }
+
+    #[test]
+    fn redirect_ammesso_viene_seguito_e_il_file_arriva() {
+        let dir = tempfile::tempdir().unwrap();
+        let contenuto = b"dopo il redirect".to_vec();
+        let destinazione = avvia_server(vec![Risposta::Corpo(contenuto.clone())]);
+        let origine = avvia_server(vec![Risposta::Redirect(destinazione.url.clone())]);
+        let art = artefatto(&origine.url, dir.path().join("model.onnx"), &contenuto);
+        let (_e, progresso) = registra_progressi();
+        let opz = opzioni_di_prova(&progresso, DURATA_MASSIMA_TENTATIVO, true);
+
+        scarica_modello(&art, 1, 1, &opz).unwrap();
+
+        assert_eq!(fs::read(&art.dest).unwrap(), contenuto);
+        assert_eq!(destinazione.richieste.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn troppi_redirect_si_fermano_con_errore_finale() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = avvia_server(
+            (0..10).map(|_| Risposta::Redirect("/file".to_string())).collect(),
+        );
+        let art = artefatto(&server.url, dir.path().join("model.onnx"), b"x");
+        let (_e, progresso) = registra_progressi();
+        let opz = opzioni_di_prova(&progresso, DURATA_MASSIMA_TENTATIVO, true);
+
+        let err = scarica_modello(&art, 1, 1, &opz).unwrap_err().to_string();
+
+        assert!(err.contains("reindirizzato troppe volte"), "{err}");
+        assert_eq!(server.richieste.load(Ordering::SeqCst) as u32, REDIRECT_MASSIMI + 1);
+    }
+
+    #[test]
+    fn redirect_senza_location_o_verso_schema_diverso_e_rifiutato() {
+        let (_e, progresso) = registra_progressi();
+        let opz = opzioni_di_prova(&progresso, DURATA_MASSIMA_TENTATIVO, false);
+        for location in ["ftp://host/file", "file:///etc/passwd"] {
+            let dir = tempfile::tempdir().unwrap();
+            let server = avvia_server(vec![Risposta::Redirect(location.to_string())]);
+            let art = artefatto(&server.url, dir.path().join("model.onnx"), b"x");
+            assert!(scarica_modello(&art, 1, 1, &opz).is_err(), "{location}");
+            assert_eq!(server.richieste.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn errore_di_sostituzione_su_windows_suggerisce_di_riaprire_l_app() {
+        let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let msg = messaggio_sostituzione(&e, "Impossibile spostare il file.");
+        if cfg!(windows) {
+            assert!(msg.contains("Chiudi e riapri l'app, poi premi Ripara"), "{msg}");
+        } else {
+            assert_eq!(msg, "Impossibile spostare il file.");
+        }
+        let altro = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(messaggio_sostituzione(&altro, "base"), "base");
     }
 
     // — runtime: archivio in streaming su file, estrazione, verifica —
@@ -1043,7 +1323,7 @@ pub(crate) mod test {
         let server = avvia_server(vec![Risposta::Corpo(archivio.clone())]);
         let art = artefatto_runtime(&server.url, dir.path(), &archivio, lib);
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         scarica_runtime(&art, 1, 1, &opz).unwrap();
 
@@ -1065,7 +1345,7 @@ pub(crate) mod test {
         let mut art = artefatto_runtime(&server.url, dir.path(), &archivio, lib);
         art.sha256_archivio = sha256_hex(b"altro");
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let err = scarica_runtime(&art, 1, 1, &opz).unwrap_err().to_string();
 
@@ -1083,7 +1363,7 @@ pub(crate) mod test {
         // Hash dell'archivio corretto, hash del file estratto sbagliato.
         let art = artefatto_runtime(&server.url, dir.path(), &archivio, b"un altro contenuto");
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let err = scarica_runtime(&art, 1, 1, &opz).unwrap_err().to_string();
 
@@ -1171,7 +1451,7 @@ pub(crate) mod test {
         fs::write(dir.path().join("models/model.onnx"), b"CORROTTO").unwrap();
         fs::write(dir.path().join("models/tokenizer.json"), b"tok").unwrap();
         let (eventi, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let rapporto = scarica_o_ripara(&src, &opz).unwrap();
 
@@ -1195,7 +1475,7 @@ pub(crate) mod test {
         fs::create_dir_all(src.runtime.lib_path.parent().unwrap()).unwrap();
         fs::write(&src.runtime.lib_path, b"lib").unwrap();
         let (eventi, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         assert_eq!(scarica_o_ripara(&src, &opz).unwrap(), Rapporto::default());
         assert!(eventi.lock().unwrap().is_empty());
@@ -1209,7 +1489,7 @@ pub(crate) mod test {
         fs::create_dir_all(dir.path().join("models")).unwrap();
         fs::write(dir.path().join("models/model.onnx"), b"CORROTTO").unwrap();
         let (_e, progresso) = registra_progressi();
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &libero_sempre, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         assert!(scarica_o_ripara(&src, &opz).is_err());
         assert!(
@@ -1228,7 +1508,7 @@ pub(crate) mod test {
         let src = sorgenti_di_prova(&radice, &server.url, &[("model.onnx", b"m")], b"lib", b"arc");
         let (eventi, progresso) = registra_progressi();
         let poco = |_: &Path| -> std::io::Result<u64> { Ok(10 * MB) };
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &poco };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &poco, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         let err = scarica_o_ripara(&src, &opz).unwrap_err().to_string();
 
@@ -1273,7 +1553,7 @@ pub(crate) mod test {
         src.modello[0].url = server.url.clone();
         let (_e, progresso) = registra_progressi();
         let guasta = |_: &Path| -> std::io::Result<u64> { Err(std::io::Error::other("non misurabile")) };
-        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &guasta };
+        let opz = Opzioni { progresso: &progresso, attesa_riprova: Duration::ZERO, spazio_libero: &guasta, durata_massima: DURATA_MASSIMA_TENTATIVO, redirect_http_ammessi: true };
 
         scarica_o_ripara(&src, &opz).unwrap();
         assert_eq!(fs::read(dir.path().join("models/model.onnx")).unwrap(), contenuto);

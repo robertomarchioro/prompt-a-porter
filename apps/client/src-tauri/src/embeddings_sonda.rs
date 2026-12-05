@@ -55,7 +55,13 @@ pub enum EsitoSonda {
     Ok,
     /// Il figlio ha riportato lui stesso un errore gestito (riga JSON con
     /// `ok:false`): il caricamento fallisce in modo deterministico.
-    ErrorePulito { messaggio: String, dettaglio: String },
+    ErrorePulito {
+        messaggio: String,
+        dettaglio: String,
+        /// Il figlio ha dichiarato un errore di integrità dei file (campo
+        /// `riparabile` della riga JSON): «Ripara» lo risolve. Mancante → `false`.
+        riparabile: bool,
+    },
     /// Esito non attribuibile al modello: avvio impossibile, attesa fallita,
     /// uscita senza una riga JSON leggibile. Può essere transitorio.
     Inattesa { messaggio: String, dettaglio: String },
@@ -202,7 +208,8 @@ fn interpreta_uscita(stato: &ExitStatus, stdout: &str, stderr: String) -> EsitoS
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| "Il modello non si è caricato.".into());
-        return EsitoSonda::ErrorePulito { messaggio, dettaglio: stderr };
+        let riparabile = json.get("riparabile").and_then(Value::as_bool) == Some(true);
+        return EsitoSonda::ErrorePulito { messaggio, dettaglio: stderr, riparabile };
     }
     let messaggio = ultima_riga_non_vuota(&stderr).unwrap_or_else(|| match stato.code() {
         Some(0) => "La verifica del modello è terminata senza un esito leggibile.".into(),
@@ -296,7 +303,8 @@ fn esegui_sonda(args: &[OsString], out: &mut dyn Write) -> i32 {
             0
         }
         Err(e) => {
-            scrivi_riga(out, &json!({"ok": false, "errore": e.to_string()}));
+            let riparabile = crate::embeddings::e_errore_riparabile(&e);
+            scrivi_riga(out, &json!({"ok": false, "errore": e.to_string(), "riparabile": riparabile}));
             CODICE_ERRORE_PULITO
         }
     }
@@ -398,6 +406,17 @@ mod test {
                 EsitoSonda::ErrorePulito { messaggio, .. } => assert_eq!(messaggio, "modello corrotto"),
                 altro => panic!("atteso ErrorePulito, ottenuto {altro:?}"),
             }
+        }
+
+        #[test]
+        fn errore_pulito_riporta_il_campo_riparabile_del_json_e_di_default_false() {
+            let si = esegui_comando_sonda(
+                sh(r#"echo '{"ok":false,"errore":"e","riparabile":true}'; exit 2"#),
+                TIMEOUT_TEST,
+            );
+            let no = esegui_comando_sonda(sh(r#"echo '{"ok":false,"errore":"e"}'; exit 2"#), TIMEOUT_TEST);
+            assert!(matches!(si, EsitoSonda::ErrorePulito { riparabile: true, .. }), "{si:?}");
+            assert!(matches!(no, EsitoSonda::ErrorePulito { riparabile: false, .. }), "{no:?}");
         }
 
         #[test]
@@ -570,5 +589,44 @@ mod test {
         let v = ultima_riga_json(&String::from_utf8(out).unwrap()).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["errore"].as_str().unwrap().contains("Modello non scaricato"));
+    }
+
+    /// Percorso reale del figlio: file presenti ma con hash errato →
+    /// `Integrita` → JSON con `riparabile: true`; nessun file → `false`.
+    #[test]
+    fn sonda_cli_dichiara_riparabile_solo_per_l_integrita_dei_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let modello = crate::embeddings::percorso_modello_in(dir.path());
+        std::fs::create_dir_all(&modello).unwrap();
+        std::fs::write(modello.join("model.onnx"), b"corrotto").unwrap();
+        std::fs::write(modello.join("tokenizer.json"), b"corrotto").unwrap();
+        let lib = crate::embeddings::percorso_libonnxruntime_in(dir.path());
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&lib, b"corrotta").unwrap();
+        let args: Vec<OsString> = vec![
+            "pap".into(),
+            FLAG_SONDA.into(),
+            FLAG_DIR_DATI.into(),
+            dir.path().as_os_str().to_owned(),
+        ];
+        let mut out: Vec<u8> = Vec::new();
+
+        assert_eq!(esegui_sonda(&args, &mut out), CODICE_ERRORE_PULITO);
+
+        let v = ultima_riga_json(&String::from_utf8(out).unwrap()).unwrap();
+        assert!(v["errore"].as_str().unwrap().contains("Verifica integrità fallita"));
+        assert_eq!(v["riparabile"], true);
+
+        let vuota = tempfile::tempdir().unwrap();
+        let args: Vec<OsString> = vec![
+            "pap".into(),
+            FLAG_SONDA.into(),
+            FLAG_DIR_DATI.into(),
+            vuota.path().as_os_str().to_owned(),
+        ];
+        let mut out: Vec<u8> = Vec::new();
+        esegui_sonda(&args, &mut out);
+        let v = ultima_riga_json(&String::from_utf8(out).unwrap()).unwrap();
+        assert_eq!(v["riparabile"], false);
     }
 }

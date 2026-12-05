@@ -62,7 +62,10 @@ pub(crate) fn estrai_libonnxruntime(
     }
     fs::rename(&dest_tmp, dest).map_err(|e| {
         PapErrore::dominio(
-            "Impossibile spostare libonnxruntime estratta nella posizione finale.",
+            crate::embeddings_download::messaggio_sostituzione(
+                &e,
+                "Impossibile spostare libonnxruntime estratta nella posizione finale.",
+            ),
             format!("{e} — da: {} a: {}", dest_tmp.display(), dest.display()),
         )
     })?;
