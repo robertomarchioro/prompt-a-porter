@@ -21,6 +21,7 @@
   import {
     eseguiRiprova,
     formattaQuando,
+    mostraErroreOperazione,
     type StatoEmbeddings,
   } from "./embeddings-stato-logic";
   import {
@@ -1292,7 +1293,13 @@
       await invoke("embeddings_init");
       await caricaEmbStatus();
     } catch (e) {
-      embErrore = String(e).replace(/^Error: /, "");
+      const messaggio = String(e).replace(/^Error: /, "");
+      // #767: dopo un errore lo stato può essere diventato «fallito»:
+      // va riletto subito, così motivo e «Riprova» compaiono senza dover
+      // riaprire le Impostazioni. Se è fallito, il motivo è già nel suo
+      // blocco: l'errore generico lo nasconderebbe.
+      await caricaEmbStatus();
+      if (mostraErroreOperazione(embStatus)) embErrore = messaggio;
     } finally {
       embOpInCorso = "";
     }

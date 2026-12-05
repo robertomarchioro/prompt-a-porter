@@ -14,6 +14,7 @@
 // - lato genitore: `esegui_comando_sonda`, che lancia un `Command`, attende
 //   con timeout, uccide il figlio se serve e classifica l'uscita.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -52,8 +53,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub enum EsitoSonda {
     /// Il figlio ha caricato il modello e calcolato l'embedding di prova.
     Ok,
-    /// Il figlio ha riportato un errore gestito (o non si è potuto avviare).
+    /// Il figlio ha riportato lui stesso un errore gestito (riga JSON con
+    /// `ok:false`): il caricamento fallisce in modo deterministico.
     ErrorePulito { messaggio: String, dettaglio: String },
+    /// Esito non attribuibile al modello: avvio impossibile, attesa fallita,
+    /// uscita senza una riga JSON leggibile. Può essere transitorio.
+    Inattesa { messaggio: String, dettaglio: String },
     /// Il figlio è morto per un segnale / codice di eccezione.
     Crash {
         /// Es. «segnale 4» oppure «0xC000001D».
@@ -84,7 +89,7 @@ pub fn comando_sonda(exe: &Path, data_dir: &Path) -> Command {
 pub fn sonda_reale(data_dir: &Path) -> EsitoSonda {
     match std::env::current_exe() {
         Ok(exe) => esegui_comando_sonda(comando_sonda(&exe, data_dir), TIMEOUT_SONDA),
-        Err(e) => EsitoSonda::ErrorePulito {
+        Err(e) => EsitoSonda::Inattesa {
             messaggio: "Impossibile avviare la verifica del modello.".into(),
             dettaglio: format!("percorso dell'eseguibile non disponibile: {e}"),
         },
@@ -93,7 +98,7 @@ pub fn sonda_reale(data_dir: &Path) -> EsitoSonda {
 
 #[cfg(test)]
 pub fn sonda_reale(_data_dir: &Path) -> EsitoSonda {
-    EsitoSonda::ErrorePulito {
+    EsitoSonda::Inattesa {
         messaggio: "sonda reale non disponibile nei test".into(),
         dettaglio: String::new(),
     }
@@ -108,7 +113,7 @@ pub fn esegui_comando_sonda(mut cmd: Command, timeout: Duration) -> EsitoSonda {
     let mut figlio = match cmd.spawn() {
         Ok(f) => f,
         Err(e) => {
-            return EsitoSonda::ErrorePulito {
+            return EsitoSonda::Inattesa {
                 messaggio: "Impossibile avviare la verifica del modello.".into(),
                 dettaglio: e.to_string(),
             }
@@ -130,7 +135,7 @@ pub fn esegui_comando_sonda(mut cmd: Command, timeout: Duration) -> EsitoSonda {
             Err(e) => {
                 let _ = figlio.kill();
                 let _ = figlio.wait();
-                return EsitoSonda::ErrorePulito {
+                return EsitoSonda::Inattesa {
                     messaggio: "Impossibile attendere la verifica del modello.".into(),
                     dettaglio: e.to_string(),
                 };
@@ -173,31 +178,38 @@ fn leggi_coda_in_thread<R: Read + Send + 'static>(
 }
 
 fn interpreta_uscita(stato: &ExitStatus, stdout: &str, stderr: String) -> EsitoSonda {
-    if let Some((codice, descrizione)) = crash_da_stato(stato) {
+    let json = ultima_riga_json(stdout).filter(|v| v.get("ok").is_some());
+    let ok = json.as_ref().and_then(|v| v.get("ok")).and_then(Value::as_bool) == Some(true);
+    let crash = crash_da_stato(stato);
+
+    if ok {
+        // Il figlio ha già dichiarato il successo: un'eccezione allo
+        // smontaggio (plausibile con DLL native su Windows) non invalida un
+        // modello che ha caricato e calcolato l'embedding.
+        if let Some((codice, _)) = &crash {
+            log::warn!(
+                "embeddings: la sonda ha riportato successo ma è terminata con {codice};                  considero il modello funzionante"
+            );
+        }
+        return EsitoSonda::Ok;
+    }
+    if let Some((codice, descrizione)) = crash {
         return EsitoSonda::Crash { codice, descrizione, stderr };
     }
-    let json = ultima_riga_json(stdout);
-    if stato.success() {
-        let ok = json.as_ref().and_then(|v| v.get("ok")).and_then(Value::as_bool) == Some(true);
-        if ok {
-            return EsitoSonda::Ok;
-        }
-        return EsitoSonda::ErrorePulito {
-            messaggio: "La verifica del modello è terminata senza un esito leggibile.".into(),
-            dettaglio: stderr,
-        };
+    if let Some(json) = json {
+        let messaggio = json
+            .get("errore")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Il modello non si è caricato.".into());
+        return EsitoSonda::ErrorePulito { messaggio, dettaglio: stderr };
     }
-    let messaggio = json
-        .as_ref()
-        .and_then(|v| v.get("errore"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| ultima_riga_non_vuota(&stderr))
-        .unwrap_or_else(|| match stato.code() {
-            Some(c) => format!("La verifica del modello è terminata con codice {c}."),
-            None => "La verifica del modello è terminata in modo anomalo.".into(),
-        });
-    EsitoSonda::ErrorePulito { messaggio, dettaglio: stderr }
+    let messaggio = ultima_riga_non_vuota(&stderr).unwrap_or_else(|| match stato.code() {
+        Some(0) => "La verifica del modello è terminata senza un esito leggibile.".into(),
+        Some(c) => format!("La verifica del modello è terminata con codice {c}."),
+        None => "La verifica del modello è terminata in modo anomalo.".into(),
+    });
+    EsitoSonda::Inattesa { messaggio, dettaglio: stderr }
 }
 
 fn ultima_riga_json(testo: &str) -> Option<Value> {
@@ -268,12 +280,12 @@ pub(crate) fn descrivi_ntstatus(codice: u32) -> String {
 /// di stderr riporta anche i dettagli tecnici degli errori) ed esegue la
 /// sonda. Ritorna il codice di uscita del processo; scrive UNA riga JSON su
 /// stdout.
-pub fn esegui_da_cli(args: &[String]) -> i32 {
+pub fn esegui_da_cli(args: &[OsString]) -> i32 {
     installa_logger_stderr();
     esegui_sonda(args, &mut std::io::stdout())
 }
 
-fn esegui_sonda(args: &[String], out: &mut dyn Write) -> i32 {
+fn esegui_sonda(args: &[OsString], out: &mut dyn Write) -> i32 {
     let Some(dir_dati) = valore_argomento(args, FLAG_DIR_DATI) else {
         scrivi_riga(out, &json!({"ok": false, "errore": "cartella dati mancante (--dir-dati)"}));
         return CODICE_ERRORE_PULITO;
@@ -295,11 +307,20 @@ fn scrivi_riga(out: &mut dyn Write, valore: &Value) {
     let _ = out.flush();
 }
 
-fn valore_argomento<'a>(args: &'a [String], nome: &str) -> Option<&'a str> {
+/// Valore che segue `nome`, come `OsStr`: una cartella dati non UTF-8 non
+/// deve far andare in panico il figlio.
+fn valore_argomento<'a>(args: &'a [OsString], nome: &str) -> Option<&'a OsStr> {
     args.iter()
         .position(|a| a == nome)
         .and_then(|i| args.get(i + 1))
-        .map(String::as_str)
+        .map(OsString::as_os_str)
+}
+
+/// `true` solo se il PRIMO argomento dopo il nome del programma è il flag
+/// della sonda: un file chiamato `--sonda-embeddings` passato a un avvio
+/// normale (es. «apri con») non deve dirottarlo.
+pub fn e_invocazione_sonda(args: &[OsString]) -> bool {
+    args.get(1).is_some_and(|a| a == FLAG_SONDA)
 }
 
 struct LoggerStderr;
@@ -352,18 +373,18 @@ mod test {
         #[test]
         fn uscita_zero_senza_json_non_e_ok() {
             let esito = esegui_comando_sonda(sh("echo ciao"), TIMEOUT_TEST);
-            assert!(matches!(esito, EsitoSonda::ErrorePulito { .. }), "{esito:?}");
+            assert!(matches!(esito, EsitoSonda::Inattesa { .. }), "{esito:?}");
         }
 
         #[test]
-        fn errore_pulito_con_stderr_e_codice_3() {
+        fn uscita_non_zero_senza_json_e_inattesa_non_errore_pulito() {
             let esito = esegui_comando_sonda(sh("echo boom >&2; exit 3"), TIMEOUT_TEST);
             match esito {
-                EsitoSonda::ErrorePulito { messaggio, dettaglio } => {
+                EsitoSonda::Inattesa { messaggio, dettaglio } => {
                     assert_eq!(messaggio, "boom");
                     assert!(dettaglio.contains("boom"));
                 }
-                altro => panic!("atteso ErrorePulito, ottenuto {altro:?}"),
+                altro => panic!("atteso Inattesa, ottenuto {altro:?}"),
             }
         }
 
@@ -422,7 +443,7 @@ mod test {
         fn avvio_impossibile_e_errore_pulito() {
             let cmd = Command::new("/percorso/che/non/esiste/pap-sonda");
             let esito = esegui_comando_sonda(cmd, TIMEOUT_TEST);
-            assert!(matches!(esito, EsitoSonda::ErrorePulito { .. }), "{esito:?}");
+            assert!(matches!(esito, EsitoSonda::Inattesa { .. }), "{esito:?}");
         }
 
         #[test]
@@ -434,13 +455,58 @@ mod test {
                 TIMEOUT_TEST,
             );
             match esito {
-                EsitoSonda::ErrorePulito { dettaglio, .. } => {
+                EsitoSonda::Inattesa { dettaglio, .. } => {
                     assert!(dettaglio.len() <= MAX_STDERR_BYTES);
                     assert!(dettaglio.contains("FINE"));
                 }
-                altro => panic!("atteso ErrorePulito, ottenuto {altro:?}"),
+                altro => panic!("atteso Inattesa, ottenuto {altro:?}"),
             }
         }
+
+        #[test]
+        fn successo_dichiarato_poi_crash_allo_smontaggio_resta_ok() {
+            let esito = esegui_comando_sonda(
+                sh(r#"echo '{"ok":true}'; kill -SEGV $$"#),
+                TIMEOUT_TEST,
+            );
+            assert_eq!(esito, EsitoSonda::Ok, "un crash dopo ok:true non invalida il modello");
+        }
+
+        #[test]
+        fn crash_senza_json_ok_resta_crash() {
+            let esito = esegui_comando_sonda(
+                sh(r#"echo '{"ok":false,"errore":"x"}'; kill -SEGV $$"#),
+                TIMEOUT_TEST,
+            );
+            assert!(matches!(esito, EsitoSonda::Crash { .. }), "{esito:?}");
+        }
+    }
+
+    fn os(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn la_sonda_si_riconosce_solo_come_primo_argomento() {
+        assert!(e_invocazione_sonda(&os(&["pap", FLAG_SONDA, FLAG_DIR_DATI, "/d"])));
+        assert!(!e_invocazione_sonda(&os(&["pap"])));
+        assert!(!e_invocazione_sonda(&os(&[])));
+        // Un file con quel nome passato a un avvio normale non dirotta.
+        assert!(!e_invocazione_sonda(&os(&["pap", "/tmp/a.md", FLAG_SONDA])));
+        assert!(!e_invocazione_sonda(&os(&["pap", "--minimized", FLAG_SONDA])));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cartella_dati_non_utf8_non_manda_in_panico() {
+        use std::os::unix::ffi::OsStrExt;
+        let non_utf8 = OsStr::from_bytes(b"/dati/\xff\xfe");
+        let args: Vec<OsString> = vec!["pap".into(), FLAG_SONDA.into(), FLAG_DIR_DATI.into(), non_utf8.to_owned()];
+        assert!(e_invocazione_sonda(&args));
+        assert_eq!(valore_argomento(&args, FLAG_DIR_DATI), Some(non_utf8));
+        let mut out: Vec<u8> = Vec::new();
+        // Cartella inesistente: errore pulito, non panic.
+        assert_eq!(esegui_sonda(&args, &mut out), CODICE_ERRORE_PULITO);
     }
 
     #[test]
@@ -472,20 +538,17 @@ mod test {
 
     #[test]
     fn valore_argomento_trova_il_valore_successivo() {
-        let args: Vec<String> = ["pap", FLAG_SONDA, FLAG_DIR_DATI, "/dati"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(valore_argomento(&args, FLAG_DIR_DATI), Some("/dati"));
+        let args = os(&["pap", FLAG_SONDA, FLAG_DIR_DATI, "/dati"]);
+        assert_eq!(valore_argomento(&args, FLAG_DIR_DATI), Some(OsStr::new("/dati")));
         assert_eq!(valore_argomento(&args, "--assente"), None);
-        let senza_valore: Vec<String> = vec![FLAG_DIR_DATI.to_string()];
+        let senza_valore = os(&[FLAG_DIR_DATI]);
         assert_eq!(valore_argomento(&senza_valore, FLAG_DIR_DATI), None);
     }
 
     #[test]
     fn sonda_cli_senza_cartella_dati_e_errore_pulito_json() {
         let mut out: Vec<u8> = Vec::new();
-        let codice = esegui_sonda(&[FLAG_SONDA.to_string()], &mut out);
+        let codice = esegui_sonda(&os(&["pap", FLAG_SONDA]), &mut out);
         assert_eq!(codice, CODICE_ERRORE_PULITO);
         let v = ultima_riga_json(&String::from_utf8(out).unwrap()).unwrap();
         assert_eq!(v["ok"], false);
@@ -495,10 +558,11 @@ mod test {
     #[test]
     fn sonda_cli_con_modello_assente_e_errore_pulito_json() {
         let dir = tempfile::tempdir().unwrap();
-        let args: Vec<String> = vec![
+        let args: Vec<OsString> = vec![
+            "pap".into(),
             FLAG_SONDA.into(),
             FLAG_DIR_DATI.into(),
-            dir.path().display().to_string(),
+            dir.path().as_os_str().to_owned(),
         ];
         let mut out: Vec<u8> = Vec::new();
         let codice = esegui_sonda(&args, &mut out);

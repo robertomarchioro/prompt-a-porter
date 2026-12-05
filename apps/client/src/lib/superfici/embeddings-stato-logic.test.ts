@@ -10,6 +10,7 @@ import { describe, it, expect, vi } from "vitest";
 import {
   eseguiRiprova,
   formattaQuando,
+  mostraErroreOperazione,
   rigaMotivo,
   titoloNonDisponibile,
   tooltipNonCaricato,
@@ -90,6 +91,25 @@ describe("rigaMotivo e tooltip", () => {
 
   it("il titolo resta quello storico della palette", () => {
     expect(titoloNonDisponibile()).toBe("Modello di ricerca semantica non disponibile");
+  });
+});
+
+describe("mostraErroreOperazione", () => {
+  it("nasconde l'errore generico se lo stato riletto è fallito", () => {
+    expect(mostraErroreOperazione(fallito)).toBe(false);
+  });
+
+  it("mostra l'errore negli altri casi, anche con stato non ancora noto", () => {
+    expect(mostraErroreOperazione(caricato)).toBe(true);
+    expect(mostraErroreOperazione(null)).toBe(true);
+    expect(
+      mostraErroreOperazione({
+        stato: "pronto",
+        model_id: "m",
+        path: "/p",
+        size_mb: 118,
+      }),
+    ).toBe(true);
   });
 });
 

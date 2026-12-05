@@ -151,9 +151,13 @@ static ULTIMA_DEGRADAZIONE_LOGGATA: std::sync::Mutex<Option<String>> = std::sync
 /// stesso motivo. Il `warn` si scrive solo quando il motivo cambia; le
 /// ripetizioni vanno a `debug`, così il log non si riempie a ogni tasto.
 fn segnala_degradazione(motivo: &str) {
-    let mut ultimo = ULTIMA_DEGRADAZIONE_LOGGATA
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    segnala_degradazione_con(&ULTIMA_DEGRADAZIONE_LOGGATA, motivo);
+}
+
+/// Cuore di `segnala_degradazione`, con il registro dell'ultimo motivo
+/// passato dal chiamante (i test usano uno proprio: nessuno stato globale).
+fn segnala_degradazione_con(registro: &std::sync::Mutex<Option<String>>, motivo: &str) {
+    let mut ultimo = registro.lock().unwrap_or_else(|p| p.into_inner());
     if ultimo.as_deref() == Some(motivo) {
         log::debug!("Ricerca semantica degradata a FTS5-only: {motivo}");
     } else {
@@ -559,8 +563,9 @@ mod test {
     fn degradazione_ripetuta_logga_warn_una_volta_poi_debug() {
         testing_logger::setup();
         let motivo = "motivo ripetuto (test-dedup)";
+        let registro = std::sync::Mutex::new(None);
         for _ in 0..3 {
-            valuta_disponibilita_modello(Err(PapErrore::Generico(motivo.into())));
+            segnala_degradazione_con(&registro, motivo);
         }
         testing_logger::validate(|righe| {
             let warn = righe

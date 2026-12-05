@@ -93,6 +93,15 @@ pub struct EmbeddingsState {
     /// parallelo. Non è il lock di inferenza (`inner`), che resta libero
     /// durante la sequenza.
     pub(crate) flusso: Mutex<()>,
+    /// Fallimento valido solo per questa sessione dell'app (timeout, errori
+    /// di I/O del genitore): evita la tempesta di tentativi senza
+    /// condannare le sessioni future. Non viene scritto su disco.
+    pub(crate) fallimento_sessione: Mutex<Option<crate::embeddings_stato::InfoFallimento>>,
+    /// `true` mentre un caricamento in background è in corso o già richiesto.
+    pub(crate) bg_in_corso: std::sync::atomic::AtomicBool,
+    /// Come avviare un caricamento in background (installato da `run()`,
+    /// che conosce l'`AppHandle`). Assente nei test.
+    pub(crate) avvio_bg: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
 }
 
 struct EmbeddingsLoaded {
@@ -107,6 +116,9 @@ impl EmbeddingsState {
             last_used: Mutex::new(None),
             lib_privata: Mutex::new(None),
             flusso: Mutex::new(()),
+            fallimento_sessione: Mutex::new(None),
+            bg_in_corso: std::sync::atomic::AtomicBool::new(false),
+            avvio_bg: Mutex::new(None),
         }
     }
 }
@@ -776,7 +788,7 @@ fn calcola_stato(rt_state: &EmbeddingsState, data_dir: &Path) -> EmbeddingsStato
             path_atteso: path.display().to_string(),
         };
     }
-    if let Some(f) = crate::embeddings_stato::fallimento_attivo(data_dir) {
+    if let Some(f) = crate::embeddings_stato::fallimento_corrente(rt_state, data_dir) {
         return EmbeddingsStato::Fallito {
             model_id: MODEL_ID.to_string(),
             motivo: f.motivo,
@@ -1369,6 +1381,19 @@ pub fn embeddings_download(
     state: State<'_, VaultState>,
     rt_state: State<'_, EmbeddingsState>,
 ) -> Result<EmbeddingsStato, PapErrore> {
+    // #767: niente download mentre una sonda o un caricamento sono in corso
+    // (un file sostituito a metà darebbe un fallimento confuso). Il turno si
+    // tiene per tutto il download: le ricerche nel frattempo vedono «si sta
+    // preparando» e non avviano nulla.
+    let _turno = match rt_state.flusso.try_lock() {
+        Ok(t) => t,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err(PapErrore::Generico(
+                "Caricamento del modello in corso: riprova tra qualche istante.".into(),
+            ))
+        }
+    };
     let dir_modello = percorso_modello(&state);
     fs::create_dir_all(&dir_modello).map_err(|e| {
         PapErrore::dominio(
@@ -1415,7 +1440,8 @@ pub fn embeddings_download(
     // #767: un download riuscito supera un eventuale fallimento precedente
     // (gli artefatti potrebbero essere cambiati): la prossima ricerca rifà
     // la sonda invece di restare ferma sul vecchio esito.
-    crate::embeddings_stato::cancella_se_fallito(state.data_dir());
+    crate::embeddings_stato::cancella_se_fallito(&rt_state, state.data_dir());
+    drop(_turno);
 
     embeddings_status(state, rt_state)
 }
@@ -1468,11 +1494,28 @@ pub(crate) struct ModelloCaricato {
     lib_privata: tempfile::TempDir,
 }
 
-/// Passi di caricamento (verifica integrità, staging della copia privata,
-/// preflight dlopen, Session, tokenizer). Condivisa dal caricamento
-/// in-process e dalla sonda in processo figlio (#767): una sola
-/// implementazione, nessuna logica duplicata.
+/// Esito della fase preparatoria (solo Rust: verifica integrità e staging
+/// della copia privata). Il passo nativo che può far morire il processo è
+/// `avvia_nativo`: la sentinella di caricamento va scritta solo intorno a
+/// quello, non intorno a hash e copie (finestra più stretta possibile).
+pub(crate) struct CaricamentoPreparato {
+    tmp_lib: tempfile::TempDir,
+    lib_privata_path: PathBuf,
+    model_path: PathBuf,
+    tokenizer_path: PathBuf,
+}
+
+/// Carica tutto in un colpo (fase preparatoria + passo nativo). Usata dalla
+/// sonda, che gira in un processo figlio e non ha bisogno della sentinella.
 pub(crate) fn carica_modello_da_disco(data_dir: &Path) -> Result<ModelloCaricato, PapErrore> {
+    prepara_caricamento(data_dir)?.avvia_nativo()
+}
+
+/// Passi di caricamento (verifica integrità, staging della copia privata)
+/// e puntamento di `ORT_DYLIB_PATH`. Condivisa dal caricamento in-process e
+/// dalla sonda in processo figlio (#767): una sola implementazione, nessuna
+/// logica duplicata.
+pub(crate) fn prepara_caricamento(data_dir: &Path) -> Result<CaricamentoPreparato, PapErrore> {
     controlla_presenza_su_disco(data_dir)?;
     let dir_modello = percorso_modello_in(data_dir);
     let lib_path = percorso_libonnxruntime_in(data_dir);
@@ -1524,26 +1567,36 @@ pub(crate) fn carica_modello_da_disco(data_dir: &Path) -> Result<ModelloCaricato
     // SAFETY: set_var è unsafe in edition 2024+ ma stable in 2021.
     std::env::set_var("ORT_DYLIB_PATH", &lib_privata_path);
 
-    let model_path = dir_modello.join("model.onnx");
-    let tokenizer_path = dir_modello.join("tokenizer.json");
-
-    // Fix #586: preflight esplicito del `dlopen` — vedi doc su
-    // `preflight_dlopen`. Un fallimento qui torna un `PapErrore` loggato
-    // invece di far panicare `ort` internamente (SIGABRT silenzioso su
-    // `panic = "abort"`).
-    preflight_dlopen(&lib_privata_path)?;
-
-    let session = Session::builder()
-        .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?
-        .commit_from_file(&model_path)
-        .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?;
-    let tokenizer = Tokenizer::from_file(&tokenizer_path)
-        .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?;
-
-    Ok(ModelloCaricato {
-        loaded: EmbeddingsLoaded { session, tokenizer },
-        lib_privata: tmp_lib,
+    Ok(CaricamentoPreparato {
+        tmp_lib,
+        lib_privata_path,
+        model_path: dir_modello.join("model.onnx"),
+        tokenizer_path: dir_modello.join("tokenizer.json"),
     })
+}
+
+impl CaricamentoPreparato {
+    /// Passo nativo: preflight dlopen, Session, tokenizer. Qui un SIGILL,
+    /// un SIGSEGV o un abort possono uccidere il processo.
+    pub(crate) fn avvia_nativo(self) -> Result<ModelloCaricato, PapErrore> {
+        // Fix #586: preflight esplicito del `dlopen` — vedi doc su
+        // `preflight_dlopen`. Un fallimento qui torna un `PapErrore` loggato
+        // invece di far panicare `ort` internamente (SIGABRT silenzioso su
+        // `panic = "abort"`).
+        preflight_dlopen(&self.lib_privata_path)?;
+
+        let session = Session::builder()
+            .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?
+            .commit_from_file(&self.model_path)
+            .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?;
+        let tokenizer = Tokenizer::from_file(&self.tokenizer_path)
+            .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?;
+
+        Ok(ModelloCaricato {
+            loaded: EmbeddingsLoaded { session, tokenizer },
+            lib_privata: self.tmp_lib,
+        })
+    }
 }
 
 /// Installa un modello appena caricato nello state condiviso.
@@ -1611,33 +1664,39 @@ pub(crate) fn rimuovi_copie_private_orfane(rt_state: &EmbeddingsState, data_dir:
 /// in `docs/roadmap/rinvii.md` § Da Fase 3 Step 10 — atterrato in v0.6.0
 /// Step 2.
 ///
-/// Ritorna `Ok(true)` se ha riloadato, `Ok(false)` se era già caricata.
-/// Errore se il modello/runtime non sono disponibili su disco (graceful
-/// degrade gestito dal caller).
+/// Dal #767 NON BLOCCA MAI: se la Session non è caricata e non c'è un
+/// fallimento, avvia sonda + caricamento su un thread in background e
+/// ritorna subito un errore «si sta preparando» (il caller degrada a FTS o
+/// al lessicale). La ricerca successiva troverà il modello caricato.
+/// Chiamabile anche con la connessione al vault in mano.
+///
+/// Ritorna `Ok(false)` se la Session è già caricata (mai `Ok(true)`).
+/// Errore se il modello non è su disco, se un caricamento è fallito o se il
+/// caricamento è in corso (graceful degrade gestito dal caller).
 pub fn assicura_session_caricata(
     rt_state: &EmbeddingsState,
     vault_state: &VaultState,
 ) -> Result<bool, PapErrore> {
-    let riloadato = init_session_pure(rt_state, vault_state)?;
-    if riloadato {
-        log::info!("embeddings: Session ricaricata on-demand post idle-unload");
-    }
-    Ok(riloadato)
+    crate::embeddings_stato::assicura_senza_bloccare(rt_state, vault_state.data_dir())
 }
 
+/// Inizializzazione esplicita (azione dell'utente: attende l'esito). `async`
+/// + `spawn_blocking` perché la sonda può durare fino a ~90 s e un comando
+/// sincrono girerebbe sul thread principale.
 #[tauri::command]
-pub fn embeddings_init(
-    state: State<'_, VaultState>,
-    rt_state: State<'_, EmbeddingsState>,
-) -> Result<EmbeddingsStato, PapErrore> {
-    let _caricato = init_session_pure(rt_state.inner(), state.inner())?;
-    log::info!(
-        "embeddings_init: Session ort + tokenizer pronti per {MODEL_ID}"
-    );
-    Ok(EmbeddingsStato::Caricato {
-        model_id: MODEL_ID.to_string(),
-        dimensione: EMBEDDING_DIM,
+pub async fn embeddings_init(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault = app.state::<VaultState>();
+        let rt_state = app.state::<EmbeddingsState>();
+        init_session_pure(rt_state.inner(), vault.inner())?;
+        log::info!("embeddings_init: Session ort + tokenizer pronti per {MODEL_ID}");
+        Ok(EmbeddingsStato::Caricato {
+            model_id: MODEL_ID.to_string(),
+            dimensione: EMBEDDING_DIM,
+        })
     })
+    .await
+    .map_err(|e| PapErrore::dominio("L'inizializzazione del modello non è terminata.", e))?
 }
 
 /// «Riprova» (#767): azzera l'esito di fallimento persistito e l'eventuale

@@ -129,8 +129,14 @@ dice perché, con una riga **Motivo** sotto il messaggio «Modello di ricerca
 semantica non disponibile».
 
 Prima di caricare il modello nell'app, il client lo prova in un processo
-separato, una volta sola per versione. Se la prova fallisce, l'esito viene
-ricordato: la ricerca non ritenta a ogni parola che scrivi e non rallenta.
+separato, una volta sola per versione, e lo fa in background: nei primi
+istanti, mentre il modello si prepara, la ricerca è solo testuale e il messaggio
+dice «si sta preparando». Se la prova fallisce, l'esito viene ricordato: la
+ricerca non ritenta a ogni parola che scrivi e non rallenta. I fallimenti certi
+(CPU non compatibile, errore del modello, chiusura improvvisa) restano ricordati
+fino a un aggiornamento dell'app o a **Riprova**; un'attesa scaduta o un
+problema momentaneo si ricordano solo finché l'app resta aperta, e al prossimo
+avvio il client riprova da solo.
 
 I motivi più comuni sono questi:
 

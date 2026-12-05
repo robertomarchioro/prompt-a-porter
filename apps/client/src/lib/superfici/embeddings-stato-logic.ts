@@ -63,6 +63,15 @@ export function formattaQuando(iso: string): string {
   return data.toLocaleString("it-IT");
 }
 
+/**
+ * Dopo un'operazione fallita (es. «Inizializza») e la rilettura dello stato:
+ * l'errore generico va mostrato solo se lo stato NON è `fallito`, perché in
+ * quel caso il blocco dedicato ha già motivo, dettagli e «Riprova».
+ */
+export function mostraErroreOperazione(stato: StatoEmbeddings | null): boolean {
+  return stato?.stato !== "fallito";
+}
+
 /** Esegue «Riprova». Non rifiuta mai: l'errore diventa `{ kind: "errore" }`. */
 export async function eseguiRiprova(invoke: InvokeRiprova): Promise<EsitoRiprova> {
   try {
