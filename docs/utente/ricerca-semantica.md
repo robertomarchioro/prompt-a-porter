@@ -119,6 +119,43 @@ salvato accanto al prompt dentro lo stesso vault cifrato. Non ci sono
 chiamate a servizi esterni durante le ricerche: attivare la ricerca
 semantica non cambia in nulla le garanzie di riservatezza del vault.
 
+## Quando il modello non è disponibile
+
+A volte il modello non riesce a partire sul tuo computer. Succede più spesso
+di quanto si pensi, perché il motore che lo esegue è una libreria nativa che
+dipende dal processore e dai componenti di sistema. In questi casi l'app non
+si blocca e non si chiude: la Command Palette passa alla ricerca testuale e ti
+dice perché, con una riga **Motivo** sotto il messaggio «Modello di ricerca
+semantica non disponibile».
+
+Prima di caricare il modello nell'app, il client lo prova in un processo
+separato, una volta sola per versione. Se la prova fallisce, l'esito viene
+ricordato: la ricerca non ritenta a ogni parola che scrivi e non rallenta.
+
+I motivi più comuni sono questi:
+
+- **La CPU non supporta le istruzioni richieste** (di solito AVX). Capita sui
+  processori più vecchi e in alcune macchine virtuali che non espongono tutte
+  le funzioni del processore. In questo caso la ricerca semantica non è
+  utilizzabile su quel computer: resta attiva la ricerca testuale.
+- **Su Windows manca il runtime Visual C++.** Installa il *Microsoft Visual C++
+  Redistributable 2015-2022 x64* dal sito Microsoft, poi premi **Riprova**.
+- **L'app si è chiusa durante il caricamento del modello.** Il client se ne
+  accorge al riavvio e non riprova da solo, per non rimanere bloccato in un
+  ciclo di chiusure.
+- **Il caricamento non è terminato in tempo** (90 secondi), per esempio perché
+  l'antivirus sta scansionando i file del modello.
+- **I file del modello risultano danneggiati.** La verifica di integrità li
+  rifiuta.
+
+Per vedere il motivo completo apri **Impostazioni → Ricerca & Embeddings**:
+sotto lo stato compare il messaggio e, premendo **Dettagli**, le informazioni
+tecniche utili se vuoi segnalare il problema. Quando pensi di aver risolto la
+causa (hai installato il runtime, hai chiuso un programma che pesava sul
+computer), premi **Riprova**: il client rifà la prova da capo e ti mostra il
+nuovo esito. Anche un nuovo download del modello, o un aggiornamento dell'app,
+cancella il vecchio esito e rifà la prova.
+
 ## Limiti noti
 
 - L'embedding della query viene ricalcolato a ogni ricerca (~30 ms): non

@@ -19,6 +19,11 @@
   import { onMount, onDestroy, untrack } from "svelte";
   import { eseguiInstallaAggiornamento } from "./installa-aggiornamento-logic";
   import {
+    eseguiRiprova,
+    formattaQuando,
+    type StatoEmbeddings,
+  } from "./embeddings-stato-logic";
+  import {
     importFallito,
     MESSAGGIO_IMPORT_ANNULLATO,
     type ImportReport,
@@ -816,11 +821,6 @@
   }
 
   // ─── Avanzate: state ───
-  type StatoEmbeddings =
-    | { stato: "non_scaricato"; model_id: string; path_atteso: string }
-    | { stato: "pronto"; model_id: string; path: string; size_mb: number }
-    | { stato: "caricato"; model_id: string; dimensione: number };
-
   interface PreferenzeFull {
     profilo: string;
     hotkey: string;
@@ -844,7 +844,7 @@
   let prefsFull = $state<PreferenzeFull | null>(null);
   let embStatus = $state<StatoEmbeddings | null>(null);
   let embErrore = $state("");
-  let embOpInCorso = $state<"" | "download" | "init">("");
+  let embOpInCorso = $state<"" | "download" | "init" | "riprova">("");
   let embProgressDownload = $state<{
     file: string;
     bytes: number;
@@ -1296,6 +1296,22 @@
     } finally {
       embOpInCorso = "";
     }
+  }
+
+  /// #767: «Riprova» dopo un fallimento — il backend azzera l'esito
+  /// persistito e rifà sonda + caricamento (fino a ~90 s nel caso peggiore).
+  async function riprovaModello(): Promise<void> {
+    embErrore = "";
+    embOpInCorso = "riprova";
+    const esito = await eseguiRiprova(() =>
+      invoke<StatoEmbeddings>("embeddings_riprova"),
+    );
+    if (esito.kind === "ok") {
+      embStatus = esito.stato;
+    } else {
+      embErrore = esito.messaggio;
+    }
+    embOpInCorso = "";
   }
 
   async function aggiornaAlpha(nuovo: number): Promise<void> {
@@ -2289,6 +2305,30 @@
                   ? "Inizializzo…"
                   : "Inizializza"}
               </button>
+            {:else if embStatus.stato === "fallito"}
+              <p class="msg-err">
+                Ricerca semantica non disponibile: {embStatus.motivo}
+              </p>
+              <p class="hint">
+                La ricerca usa solo il testo esatto. Non riprovo da solo:
+                quando vuoi, premi «Riprova». Ultimo tentativo: {formattaQuando(
+                  embStatus.quando,
+                )}.
+              </p>
+              {#if embStatus.dettaglio}
+                <details class="sviluppo-elenco">
+                  <summary>Dettagli</summary>
+                  <pre class="emb-dettaglio">{embStatus.dettaglio}</pre>
+                </details>
+              {/if}
+              <button
+                type="button"
+                class="btn-primary"
+                onclick={riprovaModello}
+                disabled={embOpInCorso !== ""}
+              >
+                {embOpInCorso === "riprova" ? "Riprovo…" : "Riprova"}
+              </button>
             {:else}
               <p class="hint">
                 Caricato in memoria (dim {embStatus.dimensione}).
@@ -3070,6 +3110,17 @@
   .seg-control button.attivo {
     background: var(--accent-team);
     color: var(--accent-team-on);
+  }
+
+  .emb-dettaglio {
+    margin: 0.4rem 0;
+    padding: 0.5rem;
+    max-height: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: var(--fs-xs);
+    user-select: text;
   }
 
   .hint {

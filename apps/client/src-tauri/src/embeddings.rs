@@ -30,7 +30,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use tokenizers::Tokenizer;
 
 use crate::errore::PapErrore;
@@ -49,7 +49,7 @@ const HF_REPO: &str = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
 // esplicito (fail-closed) invece di caricare silenziosamente un file
 // diverso da quello verificato: in quel caso l'hash va aggiornato di
 // proposito in un commit dedicato.
-const SHA256_MODEL_ONNX: &str =
+pub(crate) const SHA256_MODEL_ONNX: &str =
     "66fc00f5f29afcaff34092e1bdd20008ca3918265a82fb9695a551e510cc4ebc";
 const SHA256_TOKENIZER_JSON: &str =
     "b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441";
@@ -63,7 +63,7 @@ const FILES_HF: &[(&str, &str, &str)] = &[
 
 /// Versione di ONNX Runtime da scaricare. Allineata con `api-23` di `ort`
 /// crate (ORT 1.23 supporta tutte le API che usiamo).
-const ORT_VERSION: &str = "1.23.0";
+pub(crate) const ORT_VERSION: &str = "1.23.0";
 const ORT_RELEASE_BASE: &str = "https://github.com/microsoft/onnxruntime/releases/download/";
 const HTTP_TIMEOUT_SEC: u64 = 600;
 
@@ -88,6 +88,11 @@ pub struct EmbeddingsState {
     /// cancellerebbe la libreria mentre `ort` la tiene mappata in memoria.
     /// Sostituita ad ogni (ri)caricamento della Session dallo staging fresco.
     lib_privata: Mutex<Option<tempfile::TempDir>>,
+    /// Single-flight (#767): tenuto per l'INTERA sequenza «sonda →
+    /// caricamento in-process». Impedisce due sonde o due Session in
+    /// parallelo. Non è il lock di inferenza (`inner`), che resta libero
+    /// durante la sequenza.
+    pub(crate) flusso: Mutex<()>,
 }
 
 struct EmbeddingsLoaded {
@@ -101,6 +106,7 @@ impl EmbeddingsState {
             inner: Mutex::new(None),
             last_used: Mutex::new(None),
             lib_privata: Mutex::new(None),
+            flusso: Mutex::new(()),
         }
     }
 }
@@ -119,6 +125,18 @@ pub enum EmbeddingsStato {
     NonScaricato { model_id: String, path_atteso: String },
     Pronto { model_id: String, path: String, size_mb: u64 },
     Caricato { model_id: String, dimensione: usize },
+    /// #767: il caricamento del modello è fallito (errore pulito, crash del
+    /// processo di sonda, timeout o chiusura dell'app durante il
+    /// caricamento). Persistente: non si riprova da soli, serve «Riprova».
+    Fallito {
+        model_id: String,
+        /// Motivo breve e leggibile, mostrabile all'utente.
+        motivo: String,
+        /// Dettaglio tecnico (segnale, codice di uscita, coda di stderr).
+        dettaglio: Option<String>,
+        /// Istante del fallimento, ISO 8601 UTC.
+        quando: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,12 +150,16 @@ pub struct ProgressDownload {
 
 // ─────────── Path helpers ───────────
 
-fn percorso_modello(state: &VaultState) -> PathBuf {
-    state.data_dir().join("models").join(MODEL_ID)
+fn percorso_modello_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("models").join(MODEL_ID)
 }
 
-fn percorso_runtime_dir(state: &VaultState) -> PathBuf {
-    state.data_dir().join("onnxruntime").join(ORT_VERSION)
+fn percorso_modello(state: &VaultState) -> PathBuf {
+    percorso_modello_in(state.data_dir())
+}
+
+pub(crate) fn percorso_runtime_dir_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("onnxruntime").join(ORT_VERSION)
 }
 
 /// Nome file della libreria nativa per la piattaforma corrente.
@@ -156,8 +178,12 @@ fn nome_libonnxruntime() -> &'static str {
     }
 }
 
+fn percorso_libonnxruntime_in(data_dir: &Path) -> PathBuf {
+    percorso_runtime_dir_in(data_dir).join(nome_libonnxruntime())
+}
+
 fn percorso_libonnxruntime(state: &VaultState) -> PathBuf {
-    percorso_runtime_dir(state).join(nome_libonnxruntime())
+    percorso_libonnxruntime_in(state.data_dir())
 }
 
 fn dim_cartella_mb(path: &Path) -> u64 {
@@ -242,7 +268,7 @@ fn errore_integrita(
 /// resta impedito (il link non viene seguito), ma senza una riga di log il
 /// tentativo non lascia alcuna traccia — incoerente con lo scopo dichiarato
 /// della PR, che è proprio far finire nel log i fallimenti di integrità.
-fn apri_tmp_symlink_safe(path: &Path) -> Result<fs::File, PapErrore> {
+pub(crate) fn apri_tmp_symlink_safe(path: &Path) -> Result<fs::File, PapErrore> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -728,26 +754,41 @@ pub fn embeddings_status(
     state: State<'_, VaultState>,
     rt_state: State<'_, EmbeddingsState>,
 ) -> Result<EmbeddingsStato, PapErrore> {
+    Ok(calcola_stato(rt_state.inner(), state.data_dir()))
+}
+
+/// Calcolo dello stato, separato dal layer Tauri per poterlo testare.
+/// Priorità: Caricato → NonScaricato (se manca qualcosa su disco, un
+/// eventuale fallimento è superato) → Fallito (#767) → Pronto.
+fn calcola_stato(rt_state: &EmbeddingsState, data_dir: &Path) -> EmbeddingsStato {
     if rt_state.inner.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
-        return Ok(EmbeddingsStato::Caricato {
+        return EmbeddingsStato::Caricato {
             model_id: MODEL_ID.to_string(),
             dimensione: EMBEDDING_DIM,
-        });
+        };
     }
-    let path = percorso_modello(&state);
+    let path = percorso_modello_in(data_dir);
     // Fix #556 (sintomo 3): `pronto_su_disco` controlla ANCHE la presenza di
     // libonnxruntime, non solo modello+tokenizer (vedi doc sulla funzione).
-    if !path.exists() || !pronto_su_disco(&path, &percorso_libonnxruntime(&state)) {
-        return Ok(EmbeddingsStato::NonScaricato {
+    if !path.exists() || !pronto_su_disco(&path, &percorso_libonnxruntime_in(data_dir)) {
+        return EmbeddingsStato::NonScaricato {
             model_id: MODEL_ID.to_string(),
             path_atteso: path.display().to_string(),
-        });
+        };
     }
-    Ok(EmbeddingsStato::Pronto {
+    if let Some(f) = crate::embeddings_stato::fallimento_attivo(data_dir) {
+        return EmbeddingsStato::Fallito {
+            model_id: MODEL_ID.to_string(),
+            motivo: f.motivo,
+            dettaglio: f.dettaglio,
+            quando: f.quando,
+        };
+    }
+    EmbeddingsStato::Pronto {
         model_id: MODEL_ID.to_string(),
         path: path.display().to_string(),
         size_mb: dim_cartella_mb(&path),
-    })
+    }
 }
 
 // ─────────── Download HTTP streaming ───────────
@@ -1371,6 +1412,11 @@ pub fn embeddings_download(
         log::info!("libonnxruntime estratta in {}", lib_path.display());
     }
 
+    // #767: un download riuscito supera un eventuale fallimento precedente
+    // (gli artefatti potrebbero essere cambiati): la prossima ricerca rifà
+    // la sonda invece di restare ferma sul vecchio esito.
+    crate::embeddings_stato::cancella_se_fallito(state.data_dir());
+
     embeddings_status(state, rt_state)
 }
 
@@ -1383,32 +1429,53 @@ pub fn embeddings_download(
 ///
 /// Idempotente: ritorna `Ok(false)` se la Session è già caricata, senza
 /// effetti collaterali. Ritorna `Ok(true)` quando ha appena caricato.
-/// Errore se il modello / la lib runtime non sono pronti su disco, o se
-/// il caricamento ort fallisce.
+/// Errore se il modello / la lib runtime non sono pronti su disco, se un
+/// precedente caricamento è fallito (#767: nessun nuovo tentativo finché
+/// l'utente non preme «Riprova») o se il caricamento ort fallisce.
+///
+/// Dal #767 il primo caricamento passa da `embeddings_stato`: sonda in un
+/// processo figlio (un crash nativo non abbatte l'app), file sentinella
+/// intorno al caricamento in-process, esito persistente.
 pub fn init_session_pure(
     rt_state: &EmbeddingsState,
     vault_state: &VaultState,
 ) -> Result<bool, PapErrore> {
-    {
-        let guard = rt_state.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.is_some() {
-            return Ok(false);
-        }
-    }
+    crate::embeddings_stato::assicura_caricata(rt_state, vault_state.data_dir(), false)
+}
 
-    let dir_modello = percorso_modello(vault_state);
-    if !modello_completo(&dir_modello) {
+/// Verifica che modello, tokenizer e libreria nativa siano presenti su disco.
+/// Controllo economico (solo `is_file`): nessun hash, nessuno staging.
+pub(crate) fn controlla_presenza_su_disco(data_dir: &Path) -> Result<(), PapErrore> {
+    if !modello_completo(&percorso_modello_in(data_dir)) {
         return Err(PapErrore::Generico(
-            "Modello non scaricato. Chiama embeddings_download prima di embeddings_init.".into(),
+            "Modello non scaricato: scaricalo da Impostazioni → Ricerca & Embeddings.".into(),
         ));
     }
-
-    let lib_path = percorso_libonnxruntime(vault_state);
-    if !lib_path.is_file() {
+    if !percorso_libonnxruntime_in(data_dir).is_file() {
         return Err(PapErrore::Generico(
-            "libonnxruntime non scaricata. Chiama embeddings_download.".into(),
+            "Libreria di calcolo (ONNX Runtime) non scaricata: scarica il modello da \
+             Impostazioni → Ricerca & Embeddings."
+                .into(),
         ));
     }
+    Ok(())
+}
+
+/// Risultato di un caricamento riuscito: Session + tokenizer e il TempDir
+/// della copia privata di libonnxruntime (da tenere vivo quanto la Session).
+pub(crate) struct ModelloCaricato {
+    loaded: EmbeddingsLoaded,
+    lib_privata: tempfile::TempDir,
+}
+
+/// Passi di caricamento (verifica integrità, staging della copia privata,
+/// preflight dlopen, Session, tokenizer). Condivisa dal caricamento
+/// in-process e dalla sonda in processo figlio (#767): una sola
+/// implementazione, nessuna logica duplicata.
+pub(crate) fn carica_modello_da_disco(data_dir: &Path) -> Result<ModelloCaricato, PapErrore> {
+    controlla_presenza_su_disco(data_dir)?;
+    let dir_modello = percorso_modello_in(data_dir);
+    let lib_path = percorso_libonnxruntime_in(data_dir);
 
     // Fix #575: un'unica chiamata a `ort_release_filename()` per l'intera
     // funzione — usata sia per la ri-verifica su disco sia per lo staging
@@ -1447,7 +1514,7 @@ pub fn init_session_pure(
     // quindi va ri-verificata con `sha256_lib_atteso` (l'hash del file
     // estratto, calcolato una volta sola sopra), non con quello
     // dell'archivio (sono diversi per costruzione).
-    let runtime_dir = percorso_runtime_dir(vault_state);
+    let runtime_dir = percorso_runtime_dir_in(data_dir);
     let (tmp_lib, lib_privata_path) =
         stage_lib_verificata(&runtime_dir, &lib_path, sha256_lib_atteso)?;
 
@@ -1473,18 +1540,66 @@ pub fn init_session_pure(
     let tokenizer = Tokenizer::from_file(&tokenizer_path)
         .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?;
 
+    Ok(ModelloCaricato {
+        loaded: EmbeddingsLoaded { session, tokenizer },
+        lib_privata: tmp_lib,
+    })
+}
+
+/// Installa un modello appena caricato nello state condiviso.
+pub(crate) fn installa_modello(rt_state: &EmbeddingsState, modello: ModelloCaricato) {
     let mut guard = rt_state.inner.lock().unwrap_or_else(|p| p.into_inner());
-    *guard = Some(EmbeddingsLoaded { session, tokenizer });
+    *guard = Some(modello.loaded);
     // Fix TOCTOU (CWE-367): trattieni il TempDir della copia privata finché il
     // processo vive. `ort` mantiene la libreria mappata; dropparla ora
     // cancellerebbe il file da sotto la Session. Sostituisce l'eventuale copia
     // di un caricamento precedente (post idle-unload), che viene così ripulita.
-    *rt_state.lib_privata.lock().unwrap_or_else(|p| p.into_inner()) = Some(tmp_lib);
+    *rt_state.lib_privata.lock().unwrap_or_else(|p| p.into_inner()) = Some(modello.lib_privata);
     // Marca l'init come "uso recente" così il timer di idle-unload non
     // droppa subito una Session appena caricata.
     *rt_state.last_used.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+}
 
-    Ok(true)
+/// Frase fissa su cui la sonda calcola un embedding di prova.
+const TESTO_SONDA: &str = "prova di caricamento del modello";
+
+/// Corpo della sonda (#767), eseguito nel processo figlio: stessi passi del
+/// caricamento reale + UN embedding di prova. Ritorna la dimensione del
+/// vettore. Non installa nulla in nessuno state.
+pub(crate) fn sonda_in_processo(data_dir: &Path) -> Result<usize, PapErrore> {
+    let mut modello = carica_modello_da_disco(data_dir)?;
+    let vettore = compute_with_loaded(&mut modello.loaded, TESTO_SONDA)?;
+    if vettore.len() != EMBEDDING_DIM || vettore.iter().any(|x| !x.is_finite()) {
+        return Err(PapErrore::dominio(
+            "Il modello ha restituito un risultato non valido.",
+            format!("dimensione {} (attesa {EMBEDDING_DIM}) o valori non finiti", vettore.len()),
+        ));
+    }
+    Ok(vettore.len())
+}
+
+/// Rimuove le copie private di libonnxruntime (`.pap-priv/lib-*`) lasciate
+/// da un processo morto durante il caricamento (un crash non esegue i
+/// `Drop`: ogni copia occupa decine di MB). Si fa solo se nessuna copia è
+/// in uso da questo processo.
+pub(crate) fn rimuovi_copie_private_orfane(rt_state: &EmbeddingsState, data_dir: &Path) {
+    if rt_state.lib_privata.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+        return;
+    }
+    let base = percorso_runtime_dir_in(data_dir).join(NOME_BASE_PRIVATA);
+    let Ok(voci) = fs::read_dir(&base) else {
+        return;
+    };
+    for voce in voci.flatten() {
+        let nome = voce.file_name();
+        let e_copia = nome.to_string_lossy().starts_with("lib-");
+        let e_dir_reale = voce.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if e_copia && e_dir_reale {
+            if let Err(e) = fs::remove_dir_all(voce.path()) {
+                log::warn!("embeddings: copia privata orfana non rimossa: {e}");
+            }
+        }
+    }
 }
 
 /// Riload on-demand della Session se è stata droppata dal timer idle-unload.
@@ -1523,6 +1638,39 @@ pub fn embeddings_init(
         model_id: MODEL_ID.to_string(),
         dimensione: EMBEDDING_DIM,
     })
+}
+
+/// «Riprova» (#767): azzera l'esito di fallimento persistito e l'eventuale
+/// sentinella, poi rifà sonda + caricamento. Ritorna il nuovo stato: se il
+/// tentativo fallisce di nuovo, è `Fallito` con il nuovo motivo (non un
+/// errore del comando).
+///
+/// Comando `async` + `spawn_blocking`: la sonda può durare fino a ~90 s e un
+/// comando sincrono girerebbe sul thread principale, congelando la UI.
+#[tauri::command]
+pub async fn embeddings_riprova(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault = app.state::<VaultState>();
+        let rt_state = app.state::<EmbeddingsState>();
+        riprova_caricamento(rt_state.inner(), vault.data_dir())
+    })
+    .await
+    .map_err(|e| PapErrore::dominio("Il tentativo di caricamento del modello non è terminato.", e))?
+}
+
+fn riprova_caricamento(
+    rt_state: &EmbeddingsState,
+    data_dir: &Path,
+) -> Result<EmbeddingsStato, PapErrore> {
+    log::info!("embeddings: «Riprova» richiesto dall'utente");
+    let esito = crate::embeddings_stato::assicura_caricata(rt_state, data_dir, true);
+    let stato = calcola_stato(rt_state, data_dir);
+    match (esito, stato) {
+        // Un fallimento persistito è un esito atteso: lo riporta lo stato.
+        (Err(_), stato @ EmbeddingsStato::Fallito { .. }) => Ok(stato),
+        (Err(e), _) => Err(e),
+        (Ok(_), stato) => Ok(stato),
+    }
 }
 
 // ─────────── Compute ───────────
@@ -1957,11 +2105,136 @@ mod test {
         std::fs::create_dir_all(lib_path.parent().unwrap()).unwrap();
         std::fs::write(&lib_path, b"binario-manomesso").unwrap();
 
-        let r = init_session_pure(&rt, &vault);
-        assert!(r.is_err(), "Atteso errore per artefatto in cache manomesso");
-        let msg = r.unwrap_err().to_string();
+        // Dal #767 `init_session_pure` passa dalla sonda in un processo figlio
+        // (che esegue questa stessa funzione): qui si prova direttamente il
+        // passo di caricamento condiviso, che è dove vive il controllo.
+        let r = carica_modello_da_disco(vault.data_dir());
+        let msg = r.err().expect("Atteso errore per artefatto in cache manomesso").to_string();
         assert!(msg.contains("integrità"), "Errore deve menzionare l'integrità: {msg}");
         assert!(!session_caricata(&rt), "Session deve restare non caricata");
+    }
+
+    // ─── #767: stato Fallito persistente ───
+
+    fn prepara_file_finti(data_dir: &Path) {
+        let dir_modello = percorso_modello_in(data_dir);
+        std::fs::create_dir_all(&dir_modello).unwrap();
+        std::fs::write(dir_modello.join("model.onnx"), b"finto").unwrap();
+        std::fs::write(dir_modello.join("tokenizer.json"), b"finto").unwrap();
+        let lib = percorso_libonnxruntime_in(data_dir);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&lib, b"finto").unwrap();
+    }
+
+    fn scrivi_fallito(data_dir: &Path, motivo: &str) {
+        let record = crate::embeddings_stato::RecordStato {
+            chiave: crate::embeddings_stato::ChiaveStato::corrente(),
+            esito: crate::embeddings_stato::EsitoSalvato::Fallito {
+                motivo: motivo.into(),
+                dettaglio: Some("segnale 4".into()),
+                quando: "2026-12-05T10:00:00Z".into(),
+            },
+        };
+        let percorso = data_dir.join("onnxruntime").join("stato-embeddings.json");
+        std::fs::create_dir_all(percorso.parent().unwrap()).unwrap();
+        std::fs::write(percorso, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn stato_fallito_se_il_registro_lo_dice_e_i_file_ci_sono() {
+        let dir = tempfile::tempdir().unwrap();
+        prepara_file_finti(dir.path());
+        let rt = EmbeddingsState::new();
+        assert!(matches!(calcola_stato(&rt, dir.path()), EmbeddingsStato::Pronto { .. }));
+
+        scrivi_fallito(dir.path(), "CPU non supportata");
+        match calcola_stato(&rt, dir.path()) {
+            EmbeddingsStato::Fallito { motivo, dettaglio, quando, .. } => {
+                assert_eq!(motivo, "CPU non supportata");
+                assert_eq!(dettaglio.as_deref(), Some("segnale 4"));
+                assert_eq!(quando, "2026-12-05T10:00:00Z");
+            }
+            altro => panic!("atteso Fallito, ottenuto {altro:?}"),
+        }
+    }
+
+    #[test]
+    fn stato_non_scaricato_prevale_su_un_fallito_vecchio() {
+        let dir = tempfile::tempdir().unwrap();
+        scrivi_fallito(dir.path(), "vecchio");
+        let rt = EmbeddingsState::new();
+        assert!(matches!(calcola_stato(&rt, dir.path()), EmbeddingsStato::NonScaricato { .. }));
+    }
+
+    #[test]
+    fn stato_fallito_serializza_in_snake_case_per_il_frontend() {
+        let v = serde_json::to_value(EmbeddingsStato::Fallito {
+            model_id: MODEL_ID.into(),
+            motivo: "m".into(),
+            dettaglio: None,
+            quando: "q".into(),
+        })
+        .unwrap();
+        assert_eq!(v["stato"], "fallito");
+        assert_eq!(v["model_id"], MODEL_ID);
+        assert_eq!(v["motivo"], "m");
+        assert!(v["dettaglio"].is_null());
+        assert_eq!(v["quando"], "q");
+    }
+
+    #[test]
+    fn assicura_con_fallito_persistito_ritorna_subito_il_motivo() {
+        // Nessun hash, nessuno staging, nessuna sonda: i file sono finti e
+        // se il flusso tentasse di verificarli l'errore sarebbe d'integrità.
+        let dir = tempfile::tempdir().unwrap();
+        prepara_file_finti(dir.path());
+        scrivi_fallito(dir.path(), "CPU non supportata");
+        let vault = crate::vault::VaultState::new(dir.path().to_path_buf());
+        let rt = EmbeddingsState::new();
+        for _ in 0..3 {
+            let e = assicura_session_caricata(&rt, &vault).unwrap_err();
+            assert_eq!(e.to_string(), "CPU non supportata");
+        }
+        assert!(!session_caricata(&rt));
+    }
+
+    #[test]
+    fn riprova_senza_modello_e_errore_non_stato() {
+        // Con il modello non scaricato non c'è nessun fallimento da mostrare:
+        // il comando propaga l'errore chiaro.
+        let dir = tempfile::tempdir().unwrap();
+        let rt = EmbeddingsState::new();
+        let e = riprova_caricamento(&rt, dir.path()).unwrap_err();
+        assert!(e.to_string().contains("Modello non scaricato"));
+    }
+
+    #[test]
+    fn riprova_con_nuovo_fallimento_ritorna_lo_stato_fallito() {
+        // Nei test la sonda reale è disattivata e risponde con un errore
+        // pulito: «Riprova» deve sostituire il vecchio motivo e ritornare Ok(Fallito).
+        let dir = tempfile::tempdir().unwrap();
+        prepara_file_finti(dir.path());
+        scrivi_fallito(dir.path(), "vecchio motivo");
+        let rt = EmbeddingsState::new();
+        match riprova_caricamento(&rt, dir.path()).unwrap() {
+            EmbeddingsStato::Fallito { motivo, .. } => {
+                assert_ne!(motivo, "vecchio motivo");
+                assert!(motivo.contains("sonda reale non disponibile nei test"));
+            }
+            altro => panic!("atteso Fallito, ottenuto {altro:?}"),
+        }
+    }
+
+    #[test]
+    fn rimuovi_copie_private_orfane_toglie_solo_le_copie_lib() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = percorso_runtime_dir_in(dir.path()).join(NOME_BASE_PRIVATA);
+        std::fs::create_dir_all(base.join("lib-abc123")).unwrap();
+        std::fs::write(base.join("lib-abc123").join("libonnxruntime.so"), b"x").unwrap();
+        std::fs::create_dir_all(base.join("altro")).unwrap();
+        rimuovi_copie_private_orfane(&EmbeddingsState::new(), dir.path());
+        assert!(!base.join("lib-abc123").exists());
+        assert!(base.join("altro").exists(), "non si toccano le altre cartelle");
     }
 
     #[test]

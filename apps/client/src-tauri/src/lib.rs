@@ -14,6 +14,8 @@ pub mod debug_log;
 pub mod editor;
 pub mod embeddings;
 pub mod embeddings_backfill;
+pub mod embeddings_sonda;
+pub mod embeddings_stato;
 pub mod embeddings_store;
 pub mod errore;
 pub mod fork;
@@ -468,6 +470,8 @@ pub fn run() {
             app.manage(vault::VaultState::new(data_dir.clone()));
             app.manage(preferenze::PreferenzeState::new(data_dir.clone()));
             app.manage(embeddings::EmbeddingsState::new());
+            // #767: una sentinella rimasta = il caricamento precedente è crashato.
+            embeddings_stato::riconcilia_all_avvio(&data_dir);
 
             // ── Menu contestuale del tray ──
 
@@ -673,6 +677,7 @@ pub fn run() {
             embeddings::embeddings_status,
             embeddings::embeddings_download,
             embeddings::embeddings_init,
+            embeddings::embeddings_riprova,
             embeddings::embeddings_compute,
             embeddings_backfill::embeddings_backfill,
             tags_suggest::tags_suggest,

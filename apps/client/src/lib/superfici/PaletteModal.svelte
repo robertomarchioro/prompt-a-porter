@@ -49,6 +49,8 @@
   interface RispostaRicercaIbrida {
     risultati: RisultatoIbrido[];
     modello_disponibile: boolean;
+    /// #767: perché il modello non è disponibile (null se lo è).
+    motivo_non_disponibile: string | null;
   }
 
   interface PreferenzeRicerca {
