@@ -1,5 +1,23 @@
 # Changelog — Prompt a Porter
 
+## v0.8.60 — Il manichino resta in piedi (2026-12-06)
+
+> Release dedicata all'affidabilità della ricerca semantica (#767). Se il modello non si carica, l'app resta aperta, la ricerca passa al testo e ti dice perché. I file del modello danneggiati si riparano dalle Impostazioni.
+
+### Novità
+
+- **Stato del modello con Riprova e Ripara** (#768, #769): in **Impostazioni** lo stato del modello può essere «Fallito», con il motivo e i dettagli tecnici. **Riprova** ritenta il caricamento. **Ripara** compare quando un file del modello è danneggiato e riscarica solo quello.
+- **La palette si aggiorna da sola** (#770): il modello si prepara in background e nel frattempo la palette cerca solo nel testo e dice «si sta preparando». Appena il modello è pronto rifà da sola la ricerca, senza che tu debba digitare altro. Le Impostazioni si aggiornano anche se la finestra è già aperta.
+
+### Fix
+
+- **Il crash del modello non chiude più l'app** (#768): prima di caricare il modello di ricerca semantica, l'app lo prova in un processo separato. Se la prova va in crash (per esempio su una CPU non compatibile) l'app resta in piedi, la palette cerca solo nel testo e mostra il motivo. L'esito resta ricordato, così la ricerca non riprova a ogni parola e non rallenta. Riprende i casi di #582 e #586.
+- **Cache del modello che si ripara e download più robusto** (#769):
+  - i file del modello già presenti vengono controllati, e uno danneggiato non blocca più la ricerca semantica per sempre;
+  - il download riprova una volta se fallisce e controlla prima che ci sia spazio su disco;
+  - accetta solo redirect verso indirizzi https;
+  - i messaggi del motore ONNX Runtime finiscono in `pap.log` per la diagnosi.
+
 ## v0.8.59 — Punti di rinforzo (2026-12-05)
 
 > Release di manutenzione senza novità visibili. Chiude un advisory critico nel server MCP, 9 advisory negli strumenti che costruiscono il sito e 3 tra app e server di sync. Il registro dei modelli sale a 63 voci e le dipendenze vengono aggiornate.

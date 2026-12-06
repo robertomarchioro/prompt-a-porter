@@ -3252,7 +3252,7 @@ dependencies = [
 
 [[package]]
 name = "pap"
-version = "0.8.59"
+version = "0.8.60"
 dependencies = [
  "argon2",
  "criterion",
