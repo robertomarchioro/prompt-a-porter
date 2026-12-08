@@ -105,7 +105,7 @@ Da seguire **prima** di aprire la PR:
 | `lint-and-test` (server Go) | ~1-2 min |
 | `cli-build` `lint-and-test` + `cross-compile` matrix 6 | ~5-8 min totali |
 | `site-deploy` (build VitePress + Pages, post-merge) | ~1-4 min |
-| `release.yml` cross-OS | ~15-20 min |
+| `release.yml` cross-OS | ~20-25 min |
 
 Se il monitor sta polling da > 2× il tempo medio del workflow atteso, **probabilmente non è triggerato** — fare check con `gh pr checks <num>` e se "no checks reported" rivedere i path filter.
 

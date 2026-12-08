@@ -114,7 +114,7 @@ git push origin vX.Y.Z
 gh run list --workflow=release.yml --limit 1
 ```
 
-Il push del tag avvia `release.yml`: build matrix 3 OS (~15–20 min) che produce la
+Il push del tag avvia `release.yml`: build matrix 3 OS (~20–25 min) che produce la
 **release DRAFT**. Attendi l'esito e controlla la draft: asset attesi per piattaforma
 + `latest.json`. Se la build fallisce, indaga con `gh run view <id> --log-failed`.
 
