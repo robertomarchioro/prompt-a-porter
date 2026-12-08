@@ -683,6 +683,16 @@ fn avvia_in_background(rt_state: &EmbeddingsState) {
 /// caricamento in background e ritorna subito `MOTIVO_IN_PREPARAZIONE`: il
 /// chiamante degrada a ricerca testuale e la prossima volta troverà il
 /// modello pronto. Qui non girano mai né sonda né caricamento.
+/// All'avvio: il modello va caricato in background se la ricerca semantica
+/// è attiva e i file sono su disco. Un fallimento registrato lo esclude già
+/// `assicura_senza_bloccare`, che non ritenta da solo.
+pub(crate) fn avvio_automatico_richiesto(data_dir: &Path) -> bool {
+    let attiva = crate::preferenze::carica_pure(&data_dir.join("preferenze.json"))
+        .map(|p| p.ricerca_semantica_abilitata)
+        .unwrap_or(false);
+    attiva && crate::embeddings::controlla_presenza_su_disco(data_dir).is_ok()
+}
+
 pub(crate) fn assicura_senza_bloccare(
     rt_state: &EmbeddingsState,
     data_dir: &Path,
@@ -712,6 +722,17 @@ pub fn riconcilia_all_avvio(data_dir: &Path) {
 
 #[cfg(test)]
 mod test {
+
+    #[test]
+    fn avvio_automatico_solo_con_ricerca_attiva_e_file_su_disco() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nessuna preferenza e nessun file: niente avvio.
+        assert!(!avvio_automatico_richiesto(dir.path()));
+        // Attiva ma senza file su disco: niente avvio (non c'è nulla da caricare).
+        crate::preferenze::imposta_ricerca_semantica(dir.path(), true).unwrap();
+        assert!(!avvio_automatico_richiesto(dir.path()));
+    }
+
     use super::*;
     use std::cell::Cell;
     use std::sync::atomic::AtomicUsize;

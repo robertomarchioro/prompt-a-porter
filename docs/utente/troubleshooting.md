@@ -139,7 +139,7 @@ Se la lentezza riguarda solo il primo avvio, è normale: con la ricerca semantic
 
 Se la lentezza persiste anche dopo:
 
-- Disabilita temporaneamente la ricerca semantica (**Impostazioni → Ricerca & Embeddings → Ricerca semantica abilitata**).
+- Disabilita temporaneamente la ricerca semantica (**Impostazioni → Ricerca & Embeddings**, pulsante **Disattiva** nel passo 2).
 - Verifica lo spazio disco libero (sotto 1 GB il database rallenta).
 - Controlla i log: **Impostazioni → Sviluppo → Debug log** (toggle ON, effetto immediato, nessun riavvio richiesto).
 

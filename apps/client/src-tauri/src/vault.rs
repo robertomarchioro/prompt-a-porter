@@ -99,6 +99,16 @@ impl VaultState {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Solo test: un `VaultState` già aperto su una connessione data, per
+    /// esercitare il codice che passa da `with_conn` senza vault su disco.
+    #[cfg(test)]
+    pub(crate) fn aperto_di_test(data_dir: PathBuf, conn: Connection) -> Self {
+        Self {
+            conn: Mutex::new(Some(conn)),
+            data_dir,
+        }
+    }
+
     /// Accesso alla connessione per query. Restituisce errore se il vault è chiuso.
     pub fn with_conn<F, T>(&self, f: F) -> Result<T, PapErrore>
     where

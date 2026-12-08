@@ -35,8 +35,9 @@ pub struct Preferenze {
     pub sync_intervallo_sec: u32,
     #[serde(default)]
     pub sync_abilitato: bool,
-    /// Ricerca semantica abilitata (Fase 3): triggera download modello +
-    /// init Session al boot del client se true.
+    /// Ricerca semantica attiva: il modello si carica in background a ogni
+    /// avvio (se scaricato e senza fallimenti registrati). La scrivono
+    /// «Inizializza»/«Riprova»/«Ripara» riusciti e «Disattiva».
     #[serde(default)]
     pub ricerca_semantica_abilitata: bool,
     /// Peso semantico nella ricerca ibrida (alpha ∈ [0,1]).
@@ -218,6 +219,19 @@ pub fn salva_pure(data_dir: &Path, preferenze: &Preferenze) -> Result<(), PapErr
     Ok(())
 }
 
+/// Accende o spegne la ricerca semantica nel file delle preferenze, lasciando
+/// invariato il resto. Scritta dal backend quando l'utente inizializza o
+/// disattiva il modello: è questa preferenza che fa ricaricare il modello
+/// all'avvio successivo.
+pub fn imposta_ricerca_semantica(data_dir: &Path, attiva: bool) -> Result<(), PapErrore> {
+    let mut prefs = carica_pure(&data_dir.join("preferenze.json"))?;
+    if prefs.ricerca_semantica_abilitata == attiva {
+        return Ok(());
+    }
+    prefs.ricerca_semantica_abilitata = attiva;
+    salva_pure(data_dir, &prefs)
+}
+
 #[tauri::command]
 pub fn preferenze_carica(state: State<'_, PreferenzeState>) -> Result<Preferenze, PapErrore> {
     carica_pure(&state.file_path())
@@ -228,7 +242,18 @@ pub fn preferenze_salva(
     preferenze: Preferenze,
     state: State<'_, PreferenzeState>,
 ) -> Result<(), PapErrore> {
-    salva_pure(&state.data_dir, &preferenze)
+    salva_dal_frontend(&state.data_dir, preferenze)
+}
+
+/// Salvataggio richiesto dalla UI. `ricerca_semantica_abilitata` non si
+/// prende dalla UI ma resta quello su disco: lo scrivono solo i comandi del
+/// modello («Inizializza», «Disattiva»…). Una finestra aperta prima
+/// dell'attivazione ha in memoria il valore vecchio e, salvando un'altra
+/// opzione (tema, alpha…), spegnerebbe la ricerca semantica senza volerlo.
+fn salva_dal_frontend(data_dir: &Path, mut preferenze: Preferenze) -> Result<(), PapErrore> {
+    let su_disco = carica_pure(&data_dir.join("preferenze.json"))?;
+    preferenze.ricerca_semantica_abilitata = su_disco.ricerca_semantica_abilitata;
+    salva_pure(data_dir, &preferenze)
 }
 
 // ─────────── Fix #455 (HIGH-2): migrazione one-shot token legacy ───────────
@@ -278,6 +303,44 @@ pub(crate) fn rimuovi_token_legacy(data_dir: &Path) -> Result<(), PapErrore> {
 
 #[cfg(test)]
 mod test {
+
+    #[test]
+    fn il_salvataggio_dalla_ui_non_tocca_la_ricerca_semantica() {
+        let dir = tempfile::tempdir().unwrap();
+        imposta_ricerca_semantica(dir.path(), true).unwrap();
+        // La UI ha in memoria il valore vecchio (false) e salva il tema.
+        let dalla_ui = Preferenze {
+            ricerca_semantica_abilitata: false,
+            ricerca_alpha: 0.7,
+            ..Preferenze::default()
+        };
+
+        salva_dal_frontend(dir.path(), dalla_ui).unwrap();
+
+        let dopo = carica_pure(&dir.path().join("preferenze.json")).unwrap();
+        assert!(dopo.ricerca_semantica_abilitata, "resta attiva");
+        assert_eq!(dopo.ricerca_alpha, 0.7, "il resto si salva");
+    }
+
+    #[test]
+    fn imposta_ricerca_semantica_cambia_solo_quel_campo() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferenze {
+            ricerca_alpha: 0.8,
+            ..Preferenze::default()
+        };
+        salva_pure(dir.path(), &prefs).unwrap();
+
+        imposta_ricerca_semantica(dir.path(), true).unwrap();
+        let dopo = carica_pure(&dir.path().join("preferenze.json")).unwrap();
+        assert!(dopo.ricerca_semantica_abilitata);
+        assert_eq!(dopo.ricerca_alpha, 0.8);
+
+        imposta_ricerca_semantica(dir.path(), false).unwrap();
+        let spenta = carica_pure(&dir.path().join("preferenze.json")).unwrap();
+        assert!(!spenta.ricerca_semantica_abilitata);
+    }
+
     use super::*;
 
     #[test]

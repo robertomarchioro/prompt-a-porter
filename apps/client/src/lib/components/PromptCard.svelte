@@ -26,6 +26,8 @@
     /** Quando true (ordine = "Migliori") la meta mostra il voto medio al
      *  posto del conteggio usi. */
     mostraRating?: boolean;
+    /** Trovato dalla ricerca per significato: badge «sem». */
+    matchSemantico?: boolean;
     onclick?: () => void;
     onToggleFavorite?: () => void;
   }
@@ -44,6 +46,7 @@
     bodyPreview,
     ratingMedio = null,
     mostraRating = false,
+    matchSemantico = false,
     onclick,
     onToggleFavorite,
   }: Props = $props();
@@ -107,6 +110,13 @@
   <div class="contenuto">
     <div class="title-row">
       <span class="titolo">{titolo}</span>
+      {#if matchSemantico}
+        <span
+          class="badge-sem"
+          title="Trovato per significato (ricerca semantica)"
+          aria-label="Trovato per significato">sem</span
+        >
+      {/if}
       <button
         class="fav"
         class:fav-on={preferito}
@@ -230,6 +240,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .badge-sem {
+    flex: none;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-team);
+    color: var(--accent-team);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
   }
 
   .fav {
