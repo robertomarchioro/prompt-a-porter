@@ -1,0 +1,22 @@
+# TEMPORANEO (#767): prova scripts/copia-runtime-vc.ps1 su windows-latest.
+# Da rimuovere prima del merge.
+name: TMP prova runtime VC
+on:
+  pull_request:
+    paths: [scripts/copia-runtime-vc.ps1, .github/workflows/tmp-prova-runtime-vc.yml]
+permissions:
+  contents: read
+jobs:
+  prova:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Copia il runtime Visual C++
+        shell: pwsh
+        run: ./scripts/copia-runtime-vc.ps1
+      - name: Controlla le DLL copiate
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem apps/client/src-tauri/vcrt/*.dll
+          $dll | Format-Table Name, Length
+          if ($dll.Count -ne 4) { throw "attese 4 DLL, trovate $($dll.Count)" }
