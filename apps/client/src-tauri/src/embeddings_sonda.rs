@@ -276,7 +276,7 @@ pub(crate) fn descrivi_ntstatus(codice: u32) -> String {
         0xC000_001D => "La CPU non supporta le istruzioni richieste dal modello (ad esempio AVX).".into(),
         0xC000_0005 => "Il motore di ricerca semantica ha fatto un accesso non valido alla memoria.".into(),
         0xC000_0409 => "Il motore di ricerca semantica si è interrotto in modo anomalo (errore critico).".into(),
-        0xC000_0135 => "Manca una libreria di sistema necessaria: installa il runtime Visual C++ (VC++ Redistributable) e riprova.".into(),
+        0xC000_0135 => "Manca una libreria del runtime Visual C++, che l'app installa accanto al proprio eseguibile: reinstalla l'app o installa il VC++ Redistributable e riprova.".into(),
         c => format!("Il caricamento del modello si è interrotto con il codice 0x{c:08X}."),
     }
 }

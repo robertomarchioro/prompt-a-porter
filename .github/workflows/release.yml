@@ -138,6 +138,14 @@ jobs:
           go build -ldflags="-s -w -X main.cliVersion=${VER}" -o ../client/src-tauri/bin/pap.exe .
           test -f ../client/src-tauri/bin/pap.exe && echo "bin/pap.exe pronto per il bundle"
 
+      # #767 — runtime Visual C++ installato accanto all'exe (installer NSIS
+      # via tauri.windows.conf.json, zip portable più sotto): onnxruntime.dll
+      # ne ha bisogno, l'app no. Dettagli nello script.
+      - name: Copia il runtime Visual C++ per il bundle (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: ./scripts/copia-runtime-vc.ps1
+
       - name: Build & release Tauri
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
@@ -302,7 +310,10 @@ jobs:
           ===================================================
 
           Questa cartella contiene la versione portable di Prompt a Porter:
-          un singolo eseguibile, niente installer, niente registro modificato.
+          l'eseguibile, niente installer, niente registro modificato.
+          Le 4 DLL (vcruntime140*.dll, msvcp140*.dll) sono il runtime
+          Microsoft Visual C++ usato dalla ricerca semantica: tienile
+          nella stessa cartella dell'eseguibile.
 
           Come usare
           ----------
@@ -342,6 +353,14 @@ jobs:
           # l'opzione "avvia all'avvio del computer" e' esclusa (il path
           # dell'exe portable non e' stabile). L'installer NSIS non lo crea.
           New-Item -ItemType File -Force -Path "$stagingDir/.portable" | Out-Null
+
+          # #767 — runtime Visual C++ accanto all'exe, come nell'installer
+          # (step "Copia il runtime Visual C++ per il bundle").
+          Copy-Item "apps/client/src-tauri/vcrt/*.dll" -Destination $stagingDir
+          if ((Get-ChildItem "$stagingDir/*.dll").Count -ne 4) {
+            Write-Error "Il portable deve contenere le 4 DLL del runtime Visual C++."
+            exit 1
+          }
 
           $zipName = "Prompt-a-Porter-portable-windows-x64-$tag.zip"
           # -Force per includere anche il dotfile .portable: Compress-Archive

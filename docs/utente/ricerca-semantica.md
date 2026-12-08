@@ -46,10 +46,11 @@ diverse da quelle del titolo: vedrai comparire prompt che prima non
 trovavi. Sui risultati che devono la loro posizione al significato appare
 un piccolo badge **sem**.
 
-> **Windows**: se **Inizializza** fallisce con un errore sul caricamento
-> della libreria nativa onnxruntime, la causa più comune è l'assenza del
-> **Microsoft Visual C++ Redistributable 2015-2022 x64**, richiesto dai
-> binari ufficiali di ONNX Runtime. Installalo dal sito Microsoft e riprova.
+> **Windows**: il motore del modello (ONNX Runtime) richiede il runtime
+> **Microsoft Visual C++**. L'app lo installa da sola accanto al proprio
+> eseguibile, quindi non devi installare nulla. Se **Inizializza** fallisce
+> lo stesso con un errore sul caricamento della libreria nativa onnxruntime,
+> vedi più sotto la sezione **Quando il modello non è disponibile**.
 
 ## Come funziona
 
@@ -147,8 +148,11 @@ I motivi più comuni sono questi:
   processori più vecchi e in alcune macchine virtuali che non espongono tutte
   le funzioni del processore. In questo caso la ricerca semantica non è
   utilizzabile su quel computer: resta attiva la ricerca testuale.
-- **Su Windows manca il runtime Visual C++.** Installa il *Microsoft Visual C++
-  Redistributable 2015-2022 x64* dal sito Microsoft, poi premi **Riprova**.
+- **Su Windows manca il runtime Visual C++.** L'app lo installa accanto al
+  proprio eseguibile: se un antivirus ha rimosso quelle librerie, reinstalla
+  l'app, oppure installa il *Microsoft Visual C++ Redistributable 2015-2022
+  x64* dal sito Microsoft, poi premi **Riprova**. In **Dettagli** la riga
+  «runtime Visual C++» dice quali librerie mancano.
 - **L'app si è chiusa durante il caricamento del modello.** Il client se ne
   accorge al riavvio e non riprova da solo, per non rimanere bloccato in un
   ciclo di chiusure.

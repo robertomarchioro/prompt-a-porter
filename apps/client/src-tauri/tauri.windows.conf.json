@@ -1,7 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "resources": ["bin/pap.exe"],
+    "resources": {
+      "bin/pap.exe": "bin/pap.exe",
+      "vcrt/vcruntime140.dll": "vcruntime140.dll",
+      "vcrt/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "vcrt/msvcp140.dll": "msvcp140.dll",
+      "vcrt/msvcp140_1.dll": "msvcp140_1.dll"
+    },
     "windows": {
       "nsis": {
         "installerHooks": "nsis-hooks.nsh"

@@ -26,6 +26,9 @@ apps/server/vendor/
 # GUI omonimo; vedi release.yml + tauri.windows.conf.json). Mai committata.
 apps/client/src-tauri/bin/
 apps/client/src-tauri/pap.exe
+# DLL del runtime Visual C++ copiate in CI dalla Redist di Visual Studio e
+# installate accanto all'exe (#767; vedi release.yml). Mai committate.
+apps/client/src-tauri/vcrt/
 
 # === Ambiente ===
 .env
