@@ -1,5 +1,17 @@
 # Changelog — Prompt a Porter
 
+## v0.8.62 — Il corredo in valigia (2026-12-08)
+
+> Su Windows la ricerca semantica non richiede più di installare nulla a parte: l'app porta con sé il runtime Visual C++ che serve al modello.
+
+### Fix
+
+- **Ricerca semantica su Windows senza runtime Visual C++** (#767, #779): su un Windows senza il *Microsoft Visual C++ Redistributable* l'app partiva, ma **Inizializza** falliva con «Impossibile caricare la libreria nativa onnxruntime» (errore 126). Il motore del modello ha bisogno di quel runtime, l'app no. Ora l'installer e la versione portable mettono le 4 librerie del runtime (firmate Microsoft) accanto all'eseguibile, e il modello si carica senza installare altro. Se l'errore compare lo stesso, per esempio perché un antivirus ha rimosso quei file, in **Dettagli** la riga «runtime Visual C++» indica quale libreria manca.
+
+### Manutenzione
+
+- Aggiornate le action della pipeline di build (setup-node 7.2, install-action 2.90.12; #774).
+
 ## v0.8.61 — Il telaio nuovo (2026-12-08)
 
 > Release di manutenzione senza novità visibili. L'app passa a Tauri 2.13, che chiude l'ultimo avviso di sicurezza aperto sulle sue dipendenze, e le dipendenze di app, server di sync e CLI vengono aggiornate.
