@@ -1,5 +1,14 @@
 # Changelog — Prompt a Porter
 
+## v0.8.63 — Ogni capo ha il cartellino (2026-12-08)
+
+> La ricerca semantica ora conosce davvero tutti i tuoi prompt. Prima indicizzava solo quelli salvati con il modello già caricato, e per questo trovava pochissimo.
+
+### Fix
+
+- **La ricerca semantica indicizza tutti i prompt** (#780): l'app non calcolava mai l'«impronta di significato» (embedding) dei prompt già esistenti, quindi la ricerca per significato ne trovava pochissimi. Ora il calcolo parte da solo in background appena il modello è caricato: alla prima ricerca, con **Inizializza**, **Riprova** o **Ripara**, e quando sblocchi il vault. Su qualche centinaio di prompt bastano pochi secondi.
+- **Conta anche il titolo** (#780): il modello legge titolo, descrizione e corpo del prompt; prima leggeva solo l'inizio del corpo. Dopo l'aggiornamento gli embedding vecchi vengono ricalcolati in automatico.
+
 ## v0.8.62 — Il corredo in valigia (2026-12-08)
 
 > Su Windows la ricerca semantica non richiede più di installare nulla a parte: l'app porta con sé il runtime Visual C++ che serve al modello.
