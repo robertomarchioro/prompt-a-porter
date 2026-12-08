@@ -1,5 +1,18 @@
 # Changelog — Prompt a Porter
 
+## v0.8.61 — Il telaio nuovo (2026-12-08)
+
+> Release di manutenzione senza novità visibili. L'app passa a Tauri 2.13, che chiude l'ultimo avviso di sicurezza aperto sulle sue dipendenze, e le dipendenze di app, server di sync e CLI vengono aggiornate.
+
+### Sicurezza
+
+- **App su Tauri 2.13** (#627, #771): il framework dell'app passa a Tauri 2.13 e porta la libreria di sistema glib alla 0.22.11, che chiude RUSTSEC-2024-0429 (un difetto di sicurezza della memoria nell'iterazione delle stringhe di glib). Con questo aggiornamento gli avvisi di sicurezza aperti sul repository scendono a zero.
+
+### Manutenzione
+
+- **Pacchetto .deb per Linux** (#771): il pacchetto contiene un piccolo plugin GStreamer che il nuovo bundler di Tauri aggiunge sempre e che l'app non usa. Tra le dipendenze del pacchetto resta solo `libayatana-appindicator3-1` per l'icona nella barra di sistema.
+- Aggiornamenti di routine delle dipendenze (Dependabot, #772, #773, #775–#777): svelte 5.60, vite 8.4.1, marked 18.4, dompurify 3.5.1, diff2html 3.5 per il confronto delle versioni, CodeMirror markdown 6.5.3; zip 9.9, sha2 0.11.3 e windows-sys 0.101 (usato su Windows per controllare lo spazio su disco prima del download del modello); golang-jwt 5.4 per il server di sync e modernc.org/sqlite 1.64 per la CLI.
+
 ## v0.8.60 — Il manichino resta in piedi (2026-12-06)
 
 > Release dedicata all'affidabilità della ricerca semantica (#767). Se il modello non si carica, l'app resta aperta, la ricerca passa al testo e ti dice perché. I file del modello danneggiati si riparano dalle Impostazioni.
