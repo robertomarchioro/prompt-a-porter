@@ -3197,7 +3197,7 @@ dependencies = [
 
 [[package]]
 name = "pap"
-version = "0.8.63"
+version = "0.8.64"
 dependencies = [
  "argon2",
  "criterion",

@@ -1,5 +1,19 @@
 # Changelog — Prompt a Porter
 
+## v0.8.64 — La prova sul manichino (2026-12-08)
+
+> La ricerca semantica funziona anche nella lista principale, trova solo i prompt pertinenti e resta attiva fra un avvio e l'altro. La configurazione nelle Impostazioni è divisa in tre passi chiari. Questa volta è stata provata con il modello vero prima del rilascio.
+
+### Novità
+
+- **Impostazioni della ricerca semantica in tre passi** (#782): in **Impostazioni → Ricerca & Embeddings** ci sono tre passi numerati, ognuno con il suo pulsante: **Scarica il modello**, **Inizializza**, **Calcola gli embedding dei prompt**. Ogni passo si sblocca solo quando il precedente è riuscito. Il terzo mostra un contatore («Prompt presenti: 40 · analizzati: 32») con una barra di avanzamento. Puoi anche scegliere dopo quanto tempo di inattività il modello esce dalla memoria, o se deve restarci sempre.
+
+### Fix
+
+- **La ricerca per significato funziona nella lista principale** (#782): il campo **Cerca prompt...** cercava solo le parole esatte di titolo e descrizione. Ora, con la ricerca semantica attiva, cerca anche nel corpo, nei tag e per significato. I risultati sono ordinati per pertinenza e quelli trovati per significato hanno il badge **sem**. La lista si aggiorna da sola quando il modello è pronto.
+- **Solo risultati pertinenti** (#782): la ricerca per significato restituiva sempre tutti i prompt, anche quando non c'entravano nulla, quindi con pochi prompt sembrava casuale. Ora mostra solo quelli abbastanza vicini per significato: se cerchi qualcosa che non c'entra con nessun prompt, la lista resta vuota.
+- **Il modello resta inizializzato** (#782): dopo **Inizializza** la ricerca semantica resta attiva anche dopo aver chiuso l'app, e a ogni avvio il modello si ricarica da solo in background. **Disattiva** la spegne. Salvare altre impostazioni non la spegne più per sbaglio.
+
 ## v0.8.63 — Ogni capo ha il cartellino (2026-12-08)
 
 > La ricerca semantica ora conosce davvero tutti i tuoi prompt. Prima indicizzava solo quelli salvati con il modello già caricato, e per questo trovava pochissimo.
