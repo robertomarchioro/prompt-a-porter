@@ -15,9 +15,11 @@
 //   propagare un errore. L'utente può rilanciare il backfill dopo
 //   l'init senza perdere il progresso parziale (idempotente).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rusqlite::params;
 use serde::Serialize;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager};
 
 use crate::embeddings::{compute_embedding_opt, EmbeddingsState};
 use crate::embeddings_store;
@@ -42,7 +44,7 @@ pub struct ProgressBackfill {
     pub ultimo_id: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct EsitoBackfill {
     pub prompt_processati: usize,
     pub tag_processati: usize,
@@ -70,8 +72,8 @@ impl TipoBackfill {
 /// errore e incrementa `saltati_no_session` con la stima di candidati.
 fn esegui_loop(
     app: &tauri::AppHandle,
-    state: &State<'_, VaultState>,
-    rt_state: &State<'_, EmbeddingsState>,
+    state: &VaultState,
+    rt_state: &EmbeddingsState,
     tipo: TipoBackfill,
     errori: &mut usize,
     saltati_no_session: &mut usize,
@@ -107,8 +109,10 @@ fn esegui_loop(
     while processati < MAX_TOTAL {
         let candidati: Vec<(String, String)> = state.with_conn(|conn| {
             let sql = match tipo {
+                // Stesso testo del salvataggio (`testo_per_embedding`):
+                // titolo, descrizione e corpo.
                 TipoBackfill::Prompt => {
-                    "SELECT p.Id, p.Body FROM Prompts p
+                    "SELECT p.Id, p.Title, p.Description, p.Body FROM Prompts p
                      WHERE p.DeletedAt IS NULL
                        AND NOT EXISTS (
                            SELECT 1 FROM PromptsEmbeddings e WHERE e.PromptId = p.Id
@@ -116,7 +120,7 @@ fn esegui_loop(
                      LIMIT ?1"
                 }
                 TipoBackfill::Tag => {
-                    "SELECT t.Id, t.Name FROM Tags t
+                    "SELECT t.Id, t.Name, NULL, '' FROM Tags t
                      WHERE t.DeletedAt IS NULL
                        AND NOT EXISTS (
                            SELECT 1 FROM TagsEmbeddings e WHERE e.TagId = t.Id
@@ -127,7 +131,12 @@ fn esegui_loop(
             let mut stmt = conn.prepare(sql)?;
             let rows = stmt
                 .query_map(params![BATCH_SIZE as i64], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    let testo = crate::editor::testo_per_embedding(
+                        &row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?.as_deref(),
+                        &row.get::<_, String>(3)?,
+                    );
+                    Ok((row.get::<_, String>(0)?, testo))
                 })?
                 .filter_map(|r| r.ok())
                 .collect();
@@ -189,6 +198,18 @@ fn esegui_loop(
             Ok(last)
         })?;
 
+        // Un batch in cui nessun prompt è andato a buon fine (calcolo o
+        // upsert falliti per tutti) verrebbe riletto identico al giro dopo:
+        // senza questa uscita il loop girerebbe per sempre. I falliti
+        // restano senza embedding e si ritentano al prossimo backfill.
+        if emb_batch.is_empty() || ultimo_id.is_empty() {
+            log::warn!(
+                "embeddings_backfill: nessun {} riuscito nel batch, interrotto",
+                tipo.etichetta()
+            );
+            break;
+        }
+
         let _ = app.emit(
             "embeddings:backfill:progress",
             ProgressBackfill {
@@ -203,27 +224,89 @@ fn esegui_loop(
     Ok(processati)
 }
 
+/// Evento emesso a fine backfill in background, con l'[`EsitoBackfill`].
+pub const EVENTO_BACKFILL_TERMINATO: &str = "embeddings:backfill:terminato";
+
+/// Un solo backfill alla volta: un secondo avvio mentre il primo gira è
+/// inutile (idempotente) e si contenderebbe il lock del vault.
+static BACKFILL_IN_CORSO: AtomicBool = AtomicBool::new(false);
+
+/// Libera [`BACKFILL_IN_CORSO`] anche se il thread va in panic.
+struct ResetInCorso;
+
+impl Drop for ResetInCorso {
+    fn drop(&mut self) {
+        BACKFILL_IN_CORSO.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Calcola in background gli embedding mancanti di prompt e tag. Va chiamata
+/// ogni volta che il modello risulta caricato (caricamento in background,
+/// «Inizializza», «Riprova», «Ripara»): senza, i prompt creati prima di
+/// attivare la ricerca semantica (o con il modello scaricato dalla memoria)
+/// restavano senza embedding e la ricerca per significato non li trovava
+/// mai. Non blocca: ritorna subito e non fa nulla se un backfill è già in
+/// corso. Se il vault è chiuso il backfill fallisce con un warning e
+/// riparte al caricamento successivo.
+pub fn avvia_in_background(app: &tauri::AppHandle) {
+    if BACKFILL_IN_CORSO.swap(true, Ordering::SeqCst) {
+        log::debug!("embeddings_backfill: già in corso, avvio saltato");
+        return;
+    }
+    let app = app.clone();
+    let avviato = std::thread::Builder::new()
+        .name("embeddings-backfill".into())
+        .spawn(move || {
+            let _reset = ResetInCorso;
+            let vault = app.state::<VaultState>();
+            let rt_state = app.state::<EmbeddingsState>();
+            match esegui(&app, vault.inner(), rt_state.inner()) {
+                Ok(esito) => {
+                    if let Err(e) = app.emit(EVENTO_BACKFILL_TERMINATO, esito) {
+                        log::warn!("embeddings_backfill: evento di fine non inviato: {e}");
+                    }
+                }
+                Err(e) => log::warn!("embeddings_backfill: non riuscito: {e}"),
+            }
+        });
+    if let Err(e) = avviato {
+        BACKFILL_IN_CORSO.store(false, Ordering::SeqCst);
+        log::warn!("embeddings_backfill: thread non avviato: {e}");
+    }
+}
+
+/// Avvio a mano (comando Tauri): stesso backfill, sul thread del comando.
 #[tauri::command]
-pub fn embeddings_backfill(
-    app: tauri::AppHandle,
-    state: State<'_, VaultState>,
-    rt_state: State<'_, EmbeddingsState>,
+pub async fn embeddings_backfill(app: tauri::AppHandle) -> Result<EsitoBackfill, PapErrore> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault = app.state::<VaultState>();
+        let rt_state = app.state::<EmbeddingsState>();
+        esegui(&app, vault.inner(), rt_state.inner())
+    })
+    .await
+    .map_err(|e| PapErrore::dominio("Il calcolo degli embedding non è terminato.", e))?
+}
+
+fn esegui(
+    app: &tauri::AppHandle,
+    state: &VaultState,
+    rt_state: &EmbeddingsState,
 ) -> Result<EsitoBackfill, PapErrore> {
     let mut saltati_no_session = 0usize;
     let mut errori = 0usize;
 
     let prompt_processati = esegui_loop(
-        &app,
-        &state,
-        &rt_state,
+        app,
+        state,
+        rt_state,
         TipoBackfill::Prompt,
         &mut errori,
         &mut saltati_no_session,
     )?;
     let tag_processati = esegui_loop(
-        &app,
-        &state,
-        &rt_state,
+        app,
+        state,
+        rt_state,
         TipoBackfill::Tag,
         &mut errori,
         &mut saltati_no_session,

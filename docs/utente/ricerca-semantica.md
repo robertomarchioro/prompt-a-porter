@@ -38,8 +38,10 @@ un modello. Si abilita una volta sola:
 3. A download completato premi **Inizializza**: il modello viene caricato
    in memoria e diventa pronto all'uso.
 4. Abilita la spunta **Ricerca semantica abilitata**. Da questo momento la
-   Command Palette calcola gli embedding dei prompt esistenti in background
-   (una tantum) e comincia a usare la ricerca combinata.
+   Command Palette usa la ricerca combinata. Appena il modello è caricato,
+   l'app calcola in background l'«impronta di significato» (embedding) di
+   tutti i prompt che non ce l'hanno ancora: su qualche centinaio di prompt
+   bastano pochi secondi, e nel frattempo i risultati migliorano man mano.
 
 Dopo il primo caricamento, cerca qualcosa nella Command Palette con parole
 diverse da quelle del titolo: vedrai comparire prompt che prima non
@@ -63,6 +65,11 @@ classifiche in un'unica lista, premiando i prompt che compaiono in entrambe:
 | **Semantico** | Vicinanza di significato fra i testi | Sinonimi, parafrasi, descrizioni concettuali |
 
 ### Il modello di embedding
+
+Di ogni prompt il modello legge **titolo, descrizione e corpo**, in
+quest'ordine. Conta soprattutto l'inizio, perché il modello considera solo
+il primo centinaio di parole circa: un titolo e una descrizione chiari sono il modo
+migliore per farsi trovare.
 
 Il modello usato è `paraphrase-multilingual-MiniLM-L12-v2` (~118 MB),
 scelto perché lavora bene su **italiano e inglese mescolati** — e su altre

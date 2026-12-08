@@ -9,18 +9,53 @@ use crate::prompt_componibili;
 use crate::util_random::riempi_random;
 use crate::vault::VaultState;
 
+/// Testo di cui si calcola l'embedding di un prompt: titolo, descrizione e
+/// corpo, uno per riga, saltando le parti vuote. Titolo e descrizione vanno
+/// in testa perché dicono di cosa parla il prompt e il modello legge solo i
+/// primi 128 token: con il solo corpo, che spesso apre con istruzioni
+/// generiche («Sei un assistente…»), la ricerca per significato mancava il
+/// tema. Usato sia al salvataggio sia dal backfill, così i due coincidono.
+pub(crate) fn testo_per_embedding(titolo: &str, descrizione: Option<&str>, body: &str) -> String {
+    [Some(titolo), descrizione, Some(body)]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|parte| !parte.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Titolo e descrizione salvati di un prompt, `None` se non esiste.
+fn titolo_e_descrizione(
+    conn: &Connection,
+    prompt_id: &str,
+) -> Result<Option<(String, Option<String>)>, PapErrore> {
+    match conn.query_row(
+        "SELECT Title, Description FROM Prompts WHERE Id = ?1",
+        [prompt_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+    ) {
+        Ok(t) => Ok(Some(t)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(PapErrore::Db(e)),
+    }
+}
+
 /// Hook embedding: dopo una INSERT/UPDATE su `Prompts`, se la Session ort è
-/// caricata, calcola l'embedding del body e fa upsert in vec0. Graceful
-/// skip se la Session non è disponibile (utente non ha attivato la feature
-/// o modello non scaricato): in quel caso il prompt resta senza embedding
-/// e verrà processato dal backfill quando la feature viene attivata.
+/// caricata, calcola l'embedding di titolo + descrizione + `body` (vedi
+/// [`testo_per_embedding`]; titolo e descrizione si rileggono dalla riga
+/// appena scritta) e fa upsert in vec0. Graceful skip se la Session non è
+/// disponibile: il prompt resta senza embedding e lo calcola il backfill
+/// automatico al prossimo caricamento del modello.
 pub(crate) fn aggiorna_embedding(
     conn: &Connection,
     rt_state: &EmbeddingsState,
     prompt_id: &str,
     body: &str,
 ) -> Result<(), PapErrore> {
-    match compute_embedding_opt(rt_state, body)? {
+    let (titolo, descrizione) = titolo_e_descrizione(conn, prompt_id)?.unwrap_or_default();
+    let testo = testo_per_embedding(&titolo, descrizione.as_deref(), body);
+    match compute_embedding_opt(rt_state, &testo)? {
         Some(emb) => {
             embeddings_store::upsert_embedding(conn, prompt_id, &emb)?;
             log::debug!("embedding upserted per {prompt_id}");
@@ -367,6 +402,22 @@ pub fn prompt_elimina(id: String, state: State<'_, VaultState>) -> Result<(), Pa
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn testo_per_embedding_mette_titolo_e_descrizione_prima_del_corpo() {
+        let testo = testo_per_embedding(
+            "Email formale",
+            Some("Risposta cortese a un cliente"),
+            "Sei un assistente…",
+        );
+        assert_eq!(testo, "Email formale\nRisposta cortese a un cliente\nSei un assistente…");
+    }
+
+    #[test]
+    fn testo_per_embedding_salta_le_parti_vuote() {
+        assert_eq!(testo_per_embedding("  Titolo ", None, "corpo"), "Titolo\ncorpo");
+        assert_eq!(testo_per_embedding("Titolo", Some("   "), ""), "Titolo");
+    }
 
     fn db_test() -> Connection {
         crate::embeddings_store::registra_auto_extension();

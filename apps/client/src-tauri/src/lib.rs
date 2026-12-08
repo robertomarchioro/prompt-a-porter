@@ -487,6 +487,11 @@ pub fn run() {
                         let rt_state = handle.state::<embeddings::EmbeddingsState>();
                         let esito =
                             embeddings_stato::esegui_caricamento_bg(&rt_state, vault.data_dir());
+                        // Modello pronto: calcola gli embedding che mancano
+                        // (prompt creati prima o mentre era scaricato).
+                        if esito.caricato {
+                            embeddings_backfill::avvia_in_background(&handle);
+                        }
                         // Dopo il return il flag `bg_in_corso` è già libero.
                         if let Err(e) = handle
                             .emit(embeddings_stato::EVENTO_CARICAMENTO_TERMINATO, esito)

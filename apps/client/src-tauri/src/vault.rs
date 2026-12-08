@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use argon2::{Algorithm, Argon2, Params, Version};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 use zeroize::Zeroizing;
 
 use crate::errore::PapErrore;
@@ -415,10 +415,21 @@ pub(crate) fn vault_cifrato_impl(state: &VaultState) -> Result<bool, PapErrore> 
 
 /// Sblocca il vault esistente con la password.
 #[tauri::command]
-pub fn vault_unlock(password: String, state: State<'_, VaultState>) -> Result<(), PapErrore> {
+pub fn vault_unlock(
+    password: String,
+    state: State<'_, VaultState>,
+    app: tauri::AppHandle,
+) -> Result<(), PapErrore> {
     // Fix #459: azzera la password in memoria al termine della chiamata.
     let password = Zeroizing::new(password);
-    vault_unlock_impl(&password, &state)
+    vault_unlock_impl(&password, &state)?;
+    // Se il modello è rimasto caricato mentre il vault era chiuso, un
+    // backfill partito in quel momento è fallito: lo si rilancia ora.
+    let rt_state = app.state::<crate::embeddings::EmbeddingsState>();
+    if crate::embeddings::session_caricata(rt_state.inner()) {
+        crate::embeddings_backfill::avvia_in_background(&app);
+    }
+    Ok(())
 }
 
 /// M7 PR-1: logica testabile di `vault_unlock`.
