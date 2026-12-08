@@ -27,26 +27,35 @@ vedremo nella sezione sulla privacy.
 ## La prima volta
 
 La ricerca semantica non è attiva di default, perché richiede di scaricare
-un modello. Si abilita una volta sola:
+un modello. Si attiva una volta sola, in **Impostazioni → Ricerca &
+Embeddings** (nel gruppo delle impostazioni avanzate), con tre passi in
+ordine. Ogni passo ha il suo pulsante, e il successivo si sblocca solo
+quando il precedente è riuscito:
 
-1. Apri **Impostazioni → Ricerca & Embeddings** (nel gruppo delle
-   impostazioni avanzate).
-2. Nella sezione dello stato del modello, premi **Scarica modello**: il
-   client scarica il modello di embedding (~118 MB) e il runtime necessario
-   a eseguirlo, mostrando l'avanzamento in megabyte. Il download avviene in
-   background: l'app resta utilizzabile mentre scarica.
-3. A download completato premi **Inizializza**: il modello viene caricato
-   in memoria e diventa pronto all'uso.
-4. Abilita la spunta **Ricerca semantica abilitata**. Da questo momento la
-   Command Palette usa la ricerca combinata. Appena il modello è caricato,
-   l'app calcola in background l'«impronta di significato» (embedding) di
-   tutti i prompt che non ce l'hanno ancora: su qualche centinaio di prompt
-   bastano pochi secondi, e nel frattempo i risultati migliorano man mano.
+1. **Scarica il modello**: il modello di embedding (~118 MB) e il motore
+   che lo esegue, con l'avanzamento in megabyte. L'app resta utilizzabile
+   mentre scarica.
+2. **Inizializza**: carica il modello in memoria e **attiva** la ricerca
+   semantica. Resta attiva anche dopo aver chiuso l'app: a ogni avvio il
+   modello si ricarica da solo, in background, senza ripremere nulla.
+3. **Calcola gli embedding dei prompt**: il modello legge titolo,
+   descrizione e corpo di ogni prompt e ne salva l'«impronta di
+   significato». Il contatore mostra quanti prompt ci sono e quanti sono
+   già analizzati (per esempio «Prompt presenti: 40 · analizzati: 32»). Il
+   calcolo parte anche da solo appena il modello è caricato: il pulsante
+   serve a rilanciarlo a mano. I prompt nuovi o modificati si aggiornano
+   da soli al salvataggio.
 
-Dopo il primo caricamento, cerca qualcosa nella Command Palette con parole
-diverse da quelle del titolo: vedrai comparire prompt che prima non
-trovavi. Sui risultati che devono la loro posizione al significato appare
-un piccolo badge **sem**.
+Quando tutti e tre i passi hanno la spunta, in cima alla sezione compare
+«Ricerca semantica attiva su tutti i prompt».
+
+Da quel momento la ricerca per significato funziona sia nel campo **Cerca
+prompt...** della lista principale sia nella Command Palette. Cerca
+qualcosa con parole diverse da quelle del titolo: i prompt che devono la
+loro presenza al significato hanno un piccolo badge **sem**. Se cerchi
+qualcosa che non c'entra con nessun prompt, la lista resta vuota: la
+ricerca semantica mostra solo i prompt abbastanza vicini per significato,
+non «i meno lontani».
 
 > **Windows**: il motore del modello (ONNX Runtime) richiede il runtime
 > **Microsoft Visual C++**. L'app lo installa da sola accanto al proprio
@@ -103,14 +112,15 @@ migliaia di prompt. In pratica, non la sentirai.
 ## Memoria e scarico automatico
 
 Il modello e il suo runtime occupano circa 150 MB di RAM. Se non usi la
-ricerca semantica per un po', il client li **scarica automaticamente** per
-liberare memoria, e la ricerca torna temporaneamente al solo lessicale.
-Alla ricerca successiva il modello si ricarica da solo, senza che tu debba
-fare nulla.
+ricerca semantica per un po', il client li toglie dalla memoria. La
+ricerca semantica **resta attiva**: alla ricerca successiva il modello si
+ricarica da solo in un paio di secondi, e la lista si aggiorna da sola
+appena è pronto. Nelle Impostazioni il passo 2 lo indica come «fuori
+memoria per inattività».
 
-La soglia di inattività si regola in
-**Impostazioni → Ricerca & Embeddings** (default 5 minuti; imposta 0 per
-non scaricare mai).
+Quando liberare la memoria lo scegli in **Impostazioni → Ricerca &
+Embeddings → Libera la memoria del modello**: dopo 5, 15 o 30 minuti di
+inattività, oppure mai.
 
 ## Tag suggeriti
 
@@ -217,11 +227,12 @@ mostrarti un errore.
 
 ## Disabilitare
 
-Per tornare alla sola ricerca lessicale, togli la spunta **Ricerca
-semantica abilitata** in **Impostazioni → Ricerca & Embeddings**: la
-Command Palette smette di usare gli embedding. I file del modello restano
-sul disco; se vuoi recuperare quello spazio devi eliminarli a mano dalle
-cartelle dei modelli nella directory dati del client.
+Per tornare alla sola ricerca per parola esatta premi **Disattiva** nel
+passo 2 di **Impostazioni → Ricerca & Embeddings**: il modello esce dalla
+memoria e non si ricarica più all'avvio. I file del modello e gli
+embedding restano sul disco, quindi per riattivarla basta **Inizializza**.
+Se vuoi recuperare lo spazio devi eliminare a mano le cartelle dei
+modelli nella directory dati del client.
 
 ## Vedi anche
 

@@ -1,5 +1,11 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+  import {
+    EVENTO_BACKFILL_PROGRESSO,
+    EVENTO_BACKFILL_TERMINATO,
+    EVENTO_CARICAMENTO_TERMINATO,
+  } from "$lib/superfici/embeddings-stato-logic";
   import { urlDoc } from "$lib/aiuto/docs-links";
   import AiutoLink from "$lib/aiuto/AiutoLink.svelte";
   import { segnaPasso } from "$lib/aiuto/primi-passi.svelte";
@@ -76,6 +82,8 @@
      *  "Migliori"), in [-1, 1]; null se nessun voto nella finestra.
      *  Mostrato in lista al posto del conteggio usi quando ordine = qualita. */
     rating_medio: number | null;
+    /** Trovato dalla ricerca per significato (badge «sem»). */
+    match_semantico: boolean;
   }
 
   interface Cartella {
@@ -227,7 +235,25 @@
     void creaNuovoPrompt();
   }
 
+  // Ricerca semantica: con una ricerca in corso la lista si ricarica quando
+  // il modello finisce di caricarsi (all'avvio o dopo l'inattività) e man
+  // mano che il calcolo degli embedding avanza, così i risultati per
+  // significato compaiono senza dover ridigitare.
+  const ascoltiModello: UnlistenFn[] = [];
+  let distrutto = false;
+  function ricaricaSeInRicerca(): void {
+    if (cercaDebounced.trim() !== "") void caricaLista();
+  }
+
   onMount(async () => {
+    void Promise.all([
+      listen(EVENTO_CARICAMENTO_TERMINATO, ricaricaSeInRicerca),
+      listen(EVENTO_BACKFILL_PROGRESSO, ricaricaSeInRicerca),
+      listen(EVENTO_BACKFILL_TERMINATO, ricaricaSeInRicerca),
+    ]).then((registrati) => {
+      if (distrutto) registrati.forEach((u) => u());
+      else ascoltiModello.push(...registrati);
+    });
     await caricaAux();
     window.addEventListener("pap:lista-mutata", caricaLista);
     window.addEventListener("pap:lista-mutata", caricaAux);
@@ -236,6 +262,8 @@
   });
 
   onDestroy(() => {
+    distrutto = true;
+    ascoltiModello.forEach((u) => u());
     window.removeEventListener("pap:lista-mutata", caricaLista);
     window.removeEventListener("pap:lista-mutata", caricaAux);
     window.removeEventListener("pap:lista-densita-cambiata", onDensitaCambiata);
@@ -970,6 +998,7 @@
             bodyPreview={p.body_preview}
             ratingMedio={p.rating_medio}
             mostraRating={stato.ordine === "qualita"}
+            matchSemantico={p.match_semantico}
             onclick={() => onSelezionaPrompt(p.id)}
           />
         </div>

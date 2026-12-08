@@ -37,6 +37,8 @@ pub struct PromptCard {
     /// connettore "↳" nella lista. Va esposto qui (non solo nel dettaglio),
     /// altrimenti l'evidenziazione varianti in lista non compare.
     pub parent_prompt_id: Option<String>,
+    /// Trovato dalla ricerca per significato (la card mostra il badge «sem»).
+    pub match_semantico: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -120,6 +122,7 @@ fn riga_a_card(row: &rusqlite::Row) -> rusqlite::Result<PromptCard> {
         body_preview: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
         rating_medio: row.get::<_, Option<f64>>(8)?,
         parent_prompt_id: row.get::<_, Option<String>>(9)?,
+        match_semantico: false,
     })
 }
 
@@ -169,6 +172,19 @@ pub fn libreria_conteggi(state: State<'_, VaultState>) -> Result<ConteggiViste, 
 pub fn lista_pure(
     conn: &Connection,
     filtro: &FiltroLista,
+) -> Result<Vec<PromptCard>, PapErrore> {
+    lista_con_ricerca(conn, filtro, None)
+}
+
+/// Come [`lista_pure`], più l'esito della ricerca ibrida quando la ricerca
+/// semantica è attiva: entrano anche i prompt trovati da FTS (corpo e tag
+/// compresi) o per significato, e con una ricerca in corso l'ordine è per
+/// pertinenza (prima quelli della ricerca ibrida, poi i soli match del
+/// titolo/descrizione nell'ordine scelto).
+pub fn lista_con_ricerca(
+    conn: &Connection,
+    filtro: &FiltroLista,
+    ricerca: Option<&crate::ricerca_ibrida::RicercaPerLista>,
 ) -> Result<Vec<PromptCard>, PapErrore> {
     let cerca_param: Option<String> = filtro
             .cerca
@@ -263,7 +279,8 @@ pub fn lista_pure(
              FROM Prompts p
              LEFT JOIN PromptTags pt ON pt.PromptId = p.Id
              WHERE p.DeletedAt IS NULL{vista_cond}
-               AND (:cerca IS NULL OR p.Title LIKE :cerca OR p.Description LIKE :cerca)
+               AND (:cerca IS NULL OR p.Title LIKE :cerca OR p.Description LIKE :cerca
+                    OR p.Id IN (SELECT value FROM json_each(:ids_ricerca)))
                AND (:tag_id IS NULL OR pt.TagId = :tag_id)
                AND (:target_model IS NULL OR p.TargetModel = :target_model)
                AND (NOT :folder_solo_root OR p.FolderId IS NULL)
@@ -281,11 +298,15 @@ pub fn lista_pure(
              LIMIT 100"
         );
 
+        let ids_ricerca = serde_json::to_string(
+            &ricerca.map(|r| r.ordine.as_slice()).unwrap_or_default(),
+        )?;
         let mut stmt = conn.prepare(&sql)?;
         let mut cards: Vec<PromptCard> = stmt
             .query_map(
                 rusqlite::named_params! {
                     ":cerca": cerca_param,
+                    ":ids_ricerca": ids_ricerca,
                     ":tag_id": filtro.tag_id,
                     ":target_model": target_model_param,
                     ":folder_solo_root": folder_solo_root,
@@ -297,6 +318,14 @@ pub fn lista_pure(
             .filter_map(|r| r.ok())
             .collect();
 
+    if let Some(r) = ricerca.filter(|_| cerca_param.is_some()) {
+        let posizione = |id: &str| r.ordine.iter().position(|x| x == id).unwrap_or(usize::MAX);
+        // sort stabile: i soli match LIKE restano nell'ordine scelto.
+        cards.sort_by_key(|c| posizione(&c.id));
+        for card in &mut cards {
+            card.match_semantico = r.semantici.contains(&card.id);
+        }
+    }
     for card in &mut cards {
         card.tags = carica_tags(conn, &card.id)?;
     }
@@ -307,8 +336,24 @@ pub fn lista_pure(
 pub fn libreria_lista(
     filtro: FiltroLista,
     state: State<'_, VaultState>,
+    rt_state: State<'_, crate::embeddings::EmbeddingsState>,
+    preferenze: State<'_, crate::preferenze::PreferenzeState>,
 ) -> Result<Vec<PromptCard>, PapErrore> {
-    state.with_conn(|conn| lista_pure(conn, &filtro))
+    let prefs = crate::preferenze::carica_pure(&preferenze.file_path()).unwrap_or_default();
+    let cerca = filtro.cerca.as_deref().map(str::trim).unwrap_or("");
+    state.with_conn(|conn| {
+        if !prefs.ricerca_semantica_abilitata || cerca.is_empty() {
+            return lista_pure(conn, &filtro);
+        }
+        let ricerca = crate::ricerca_ibrida::ricerca_per_lista(
+            conn,
+            state.inner(),
+            rt_state.inner(),
+            cerca,
+            prefs.ricerca_alpha,
+        )?;
+        lista_con_ricerca(conn, &filtro, Some(&ricerca))
+    })
 }
 
 pub fn dettaglio_pure(conn: &Connection, id: &str) -> Result<PromptDettaglio, PapErrore> {
@@ -872,6 +917,48 @@ mod test {
             target_model: None,
             folder_id: None,
         }
+    }
+
+    #[test]
+    fn lista_con_ricerca_aggiunge_i_risultati_ibridi_e_ordina_per_pertinenza() {
+        let conn = db_test();
+        assicura_dati_base(&conn).unwrap();
+        inserisci_prompt(&conn, "prm-titolo", "Email al cliente", "private", 0, None);
+        inserisci_prompt(&conn, "prm-sem", "Lettera di dimissioni", "private", 0, None);
+        inserisci_prompt(&conn, "prm-fts", "Verbale", "private", 0, None);
+        inserisci_prompt(&conn, "prm-fuori", "Ricetta", "private", 0, None);
+        let ricerca = crate::ricerca_ibrida::RicercaPerLista {
+            ordine: vec!["prm-sem".into(), "prm-fts".into()],
+            semantici: ["prm-sem".to_string()].into_iter().collect(),
+        };
+        let mut filtro = filtro_default("tutti");
+        filtro.cerca = Some("cliente".into());
+
+        let cards = lista_con_ricerca(&conn, &filtro, Some(&ricerca)).unwrap();
+
+        let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+        // Prima gli id della ricerca ibrida nel loro ordine, poi il solo
+        // match del titolo; il prompt che non c'entra resta fuori.
+        assert_eq!(ids, ["prm-sem", "prm-fts", "prm-titolo"]);
+        let sem: Vec<bool> = cards.iter().map(|c| c.match_semantico).collect();
+        assert_eq!(sem, [true, false, false]);
+    }
+
+    #[test]
+    fn lista_con_ricerca_senza_testo_ignora_la_ricerca_ibrida() {
+        let conn = db_test();
+        assicura_dati_base(&conn).unwrap();
+        inserisci_prompt(&conn, "prm-a", "A", "private", 0, None);
+        inserisci_prompt(&conn, "prm-b", "B", "private", 0, None);
+        let ricerca = crate::ricerca_ibrida::RicercaPerLista {
+            ordine: vec!["prm-b".into()],
+            semantici: ["prm-b".to_string()].into_iter().collect(),
+        };
+
+        let cards = lista_con_ricerca(&conn, &filtro_default("tutti"), Some(&ricerca)).unwrap();
+
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().all(|c| !c.match_semantico));
     }
 
     #[test]

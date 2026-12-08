@@ -16,6 +16,8 @@ pub mod embeddings;
 pub mod embeddings_archivio;
 pub mod embeddings_backfill;
 pub mod embeddings_download;
+#[cfg(test)]
+mod embeddings_e2e;
 pub mod embeddings_sonda;
 pub mod embeddings_stato;
 pub mod embeddings_store;
@@ -500,6 +502,17 @@ pub fn run() {
                         }
                     });
                 });
+                // Ricerca semantica attiva → il modello si ricarica da solo a
+                // ogni avvio, in background. Prima restava «Pronto» finché
+                // non si cercava qualcosa, e sembrava da reinizializzare.
+                if embeddings_stato::avvio_automatico_richiesto(&data_dir) {
+                    log::info!("embeddings: ricerca semantica attiva, carico il modello in background");
+                    if let Err(e) =
+                        embeddings_stato::assicura_senza_bloccare(&rt_state, &data_dir)
+                    {
+                        log::info!("embeddings: avvio automatico: {e}");
+                    }
+                }
             }
 
             // ── Menu contestuale del tray ──
@@ -709,7 +722,9 @@ pub fn run() {
             embeddings::embeddings_riprova,
             embeddings::embeddings_ripara,
             embeddings::embeddings_compute,
-            embeddings_backfill::embeddings_backfill,
+            embeddings_backfill::embeddings_conteggio,
+            embeddings_backfill::embeddings_calcola,
+            embeddings::embeddings_disattiva,
             tags_suggest::tags_suggest,
             linting::prompt_lint,
             linting::prompt_lint_regole,

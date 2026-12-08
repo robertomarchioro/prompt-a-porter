@@ -8,6 +8,11 @@
 
 import { describe, it, expect, vi } from "vitest";
 import {
+  descriviInizializza,
+  passiEmbeddings,
+  ricercaSemanticaPronta,
+  testoConteggio,
+  type ConteggioEmbeddings,
   eseguiRipara,
   eseguiRiprova,
   formattaProgresso,
@@ -242,5 +247,106 @@ describe("rilanciaRicercaDopoCaricamento", () => {
     expect(
       rilanciaRicercaDopoCaricamento({ ...inPreparazione, query: "   " }),
     ).toBe(false);
+  });
+});
+
+describe("passiEmbeddings", () => {
+  const nonScaricato: StatoEmbeddings = { stato: "non_scaricato", model_id: "m", path_atteso: "/x" };
+  const pronto: StatoEmbeddings = { stato: "pronto", model_id: "m", path: "/x", size_mb: 118 };
+  const caricato: StatoEmbeddings = { stato: "caricato", model_id: "m", dimensione: 384 };
+  const inCaricamento: StatoEmbeddings = { stato: "in_caricamento", model_id: "m" };
+  const fallito: StatoEmbeddings = {
+    stato: "fallito",
+    model_id: "m",
+    motivo: "CPU",
+    dettaglio: null,
+    quando: "2026-12-08T10:00:00Z",
+  };
+  const conteggio = (analizzati: number, totale = 40, in_corso = false): ConteggioEmbeddings => ({
+    totale,
+    analizzati,
+    in_corso,
+  });
+
+  it("senza modello si può solo scaricare, gli altri passi sono spenti", () => {
+    expect(passiEmbeddings(nonScaricato, false, conteggio(0), "")).toEqual({
+      scarica: "da_fare",
+      inizializza: "bloccato",
+      calcola: "bloccato",
+    });
+  });
+
+  it("durante il download tutto il resto aspetta", () => {
+    const p = passiEmbeddings(nonScaricato, false, conteggio(0), "download");
+    expect(p.scarica).toBe("in_corso");
+    expect(p.inizializza).toBe("bloccato");
+  });
+
+  it("scaricato ma non inizializzato: si sblocca solo Inizializza", () => {
+    expect(passiEmbeddings(pronto, false, conteggio(0), "")).toEqual({
+      scarica: "fatto",
+      inizializza: "da_fare",
+      calcola: "bloccato",
+    });
+  });
+
+  it("inizializzato con prompt da analizzare: si sblocca Calcola", () => {
+    expect(passiEmbeddings(caricato, true, conteggio(12), "").calcola).toBe("da_fare");
+  });
+
+  it("tutti i prompt analizzati: ricerca pronta", () => {
+    const p = passiEmbeddings(caricato, true, conteggio(40), "");
+    expect(p.calcola).toBe("fatto");
+    expect(ricercaSemanticaPronta(p)).toBe(true);
+  });
+
+  it("un modello attivo ma fuori memoria per inattività resta inizializzato", () => {
+    const p = passiEmbeddings(pronto, true, conteggio(40), "");
+    expect(p.inizializza).toBe("fatto");
+    expect(ricercaSemanticaPronta(p)).toBe(true);
+  });
+
+  it("all'avvio, con il modello in caricamento, Inizializza è in corso e Calcola aspetta", () => {
+    const p = passiEmbeddings(inCaricamento, true, conteggio(0), "");
+    expect(p.inizializza).toBe("in_corso");
+    expect(p.calcola).toBe("bloccato");
+  });
+
+  it("caricamento fallito: Inizializza in errore e Calcola spento", () => {
+    const p = passiEmbeddings(fallito, true, conteggio(0), "");
+    expect(p.inizializza).toBe("errore");
+    expect(p.calcola).toBe("bloccato");
+    expect(ricercaSemanticaPronta(p)).toBe(false);
+  });
+
+  it("calcolo in corso dal backend o dal pulsante", () => {
+    expect(passiEmbeddings(caricato, true, conteggio(5, 40, true), "").calcola).toBe("in_corso");
+    expect(passiEmbeddings(caricato, true, conteggio(5), "calcola").calcola).toBe("in_corso");
+  });
+
+  it("vault vuoto: niente da calcolare, il passo è fatto", () => {
+    expect(passiEmbeddings(caricato, true, conteggio(0, 0), "").calcola).toBe("fatto");
+  });
+
+  it("stato non ancora letto: nessun passo cliccabile", () => {
+    expect(passiEmbeddings(null, false, null, "")).toEqual({
+      scarica: "bloccato",
+      inizializza: "bloccato",
+      calcola: "bloccato",
+    });
+  });
+});
+
+describe("testoConteggio e descriviInizializza", () => {
+  it("mostra presenti e analizzati", () => {
+    expect(testoConteggio({ totale: 40, analizzati: 32, in_corso: true })).toBe(
+      "Prompt presenti: 40 · analizzati: 32",
+    );
+  });
+
+  it("distingue modello a riposo da modello mai inizializzato", () => {
+    const pronto: StatoEmbeddings = { stato: "pronto", model_id: "m", path: "/x", size_mb: 1 };
+    expect(descriviInizializza(pronto, true)).toMatch(/si ricarica da solo/);
+    expect(descriviInizializza(pronto, false)).toMatch(/non ancora inizializzato/);
   });
 });

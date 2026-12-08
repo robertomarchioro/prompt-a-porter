@@ -144,6 +144,9 @@ impl Default for EmbeddingsState {
 pub enum EmbeddingsStato {
     NonScaricato { model_id: String, path_atteso: String },
     Pronto { model_id: String, path: String, size_mb: u64 },
+    /// Il modello si sta caricando in background (all'avvio, dopo un periodo
+    /// di inattività o alla prima ricerca): fra pochi secondi è `Caricato`.
+    InCaricamento { model_id: String },
     Caricato { model_id: String, dimensione: usize },
     /// #767: il caricamento del modello è fallito (errore pulito, crash del
     /// processo di sonda, timeout o chiusura dell'app durante il
@@ -856,6 +859,11 @@ fn calcola_stato(rt_state: &EmbeddingsState, data_dir: &Path) -> EmbeddingsStato
             riparabile: f.riparabile,
         };
     }
+    if rt_state.bg_in_corso.load(std::sync::atomic::Ordering::SeqCst) {
+        return EmbeddingsStato::InCaricamento {
+            model_id: MODEL_ID.to_string(),
+        };
+    }
     EmbeddingsStato::Pronto {
         model_id: MODEL_ID.to_string(),
         path: path.display().to_string(),
@@ -935,16 +943,37 @@ pub async fn embeddings_ripara(app: tauri::AppHandle) -> Result<EmbeddingsStato,
     })
     .await
     .map_err(|e| PapErrore::dominio("La riparazione del modello non è terminata.", e))?;
-    avvia_backfill_se_caricato(&app_bf, &esito);
+    dopo_caricamento_riuscito(&app_bf, &esito);
     esito
 }
 
-/// Con il modello appena caricato, calcola in background gli embedding che
-/// mancano (vedi `embeddings_backfill::avvia_in_background`).
-fn avvia_backfill_se_caricato(app: &tauri::AppHandle, esito: &Result<EmbeddingsStato, PapErrore>) {
-    if matches!(esito, Ok(EmbeddingsStato::Caricato { .. })) {
-        crate::embeddings_backfill::avvia_in_background(app);
+/// Dopo «Inizializza», «Riprova» o «Ripara» riusciti: la ricerca semantica
+/// diventa attiva e lo resta ai riavvii (preferenza salvata qui, dal
+/// backend, così non dipende dalla UI), e partono in background gli
+/// embedding che mancano.
+fn dopo_caricamento_riuscito(app: &tauri::AppHandle, esito: &Result<EmbeddingsStato, PapErrore>) {
+    if !matches!(esito, Ok(EmbeddingsStato::Caricato { .. })) {
+        return;
     }
+    let preferenze = app.state::<crate::preferenze::PreferenzeState>();
+    if let Err(e) = crate::preferenze::imposta_ricerca_semantica(preferenze.data_dir(), true) {
+        log::warn!("embeddings: attivazione della ricerca semantica non salvata: {e}");
+    }
+    crate::embeddings_backfill::avvia_in_background(app);
+}
+
+/// «Disattiva»: la ricerca torna solo testuale, il modello esce dalla
+/// memoria e non si ricarica più all'avvio. I file e gli embedding restano:
+/// riattivarla è immediato.
+#[tauri::command]
+pub fn embeddings_disattiva(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
+    let preferenze = app.state::<crate::preferenze::PreferenzeState>();
+    crate::preferenze::imposta_ricerca_semantica(preferenze.data_dir(), false)?;
+    let rt_state = app.state::<EmbeddingsState>();
+    *rt_state.inner.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    log::info!("embeddings: ricerca semantica disattivata dall'utente");
+    let vault = app.state::<VaultState>();
+    Ok(calcola_stato(rt_state.inner(), vault.data_dir()))
 }
 
 fn ripara_cache(
@@ -1283,7 +1312,7 @@ pub async fn embeddings_init(app: tauri::AppHandle) -> Result<EmbeddingsStato, P
     })
     .await
     .map_err(|e| PapErrore::dominio("L'inizializzazione del modello non è terminata.", e))?;
-    avvia_backfill_se_caricato(&app_bf, &esito);
+    dopo_caricamento_riuscito(&app_bf, &esito);
     esito
 }
 
@@ -1304,7 +1333,7 @@ pub async fn embeddings_riprova(app: tauri::AppHandle) -> Result<EmbeddingsStato
     })
     .await
     .map_err(|e| PapErrore::dominio("Il tentativo di caricamento del modello non è terminato.", e))?;
-    avvia_backfill_se_caricato(&app_bf, &esito);
+    dopo_caricamento_riuscito(&app_bf, &esito);
     esito
 }
 

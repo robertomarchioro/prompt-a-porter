@@ -30,6 +30,14 @@ use crate::vault::VaultState;
 /// Costante RRF standard. Più alto = ranking più piatto (meno premio ai top).
 const K_RRF: f64 = 60.0;
 
+/// Distanza massima (L2 su vettori normalizzati) perché un prompt conti come
+/// risultato semantico. Senza soglia la ricerca per vicinanza restituisce
+/// SEMPRE i k prompt più vicini, anche se non c'entrano nulla: con un vault
+/// piccolo ogni query «trovava» tutti i prompt. Misurata con il modello vero
+/// (`embeddings_e2e`): le corrispondenze giuste stanno fra 0,64 e 1,06, le
+/// query fuori tema non scendono sotto 1,12. 1,10 ≈ similarità coseno 0,40.
+pub const SOGLIA_DISTANZA_SEMANTICA: f64 = 1.10;
+
 /// Top-K interno tirato da ciascuna pipeline prima della fusione.
 /// Più alto = più ricco il pool fuso, ma più lavoro inutile se l'utente
 /// vuole solo top-N piccolo.
@@ -210,7 +218,67 @@ fn cerca_semantica(
         return Ok((vec![], false, Some("Il modello non è caricato.".into())));
     };
     let nearest = search_nearest(conn, &query_emb, k)?;
-    Ok((nearest.into_iter().map(|(id, _dist)| id).collect(), true, None))
+    Ok((
+        nearest
+            .into_iter()
+            .filter(|(_, dist)| *dist <= SOGLIA_DISTANZA_SEMANTICA)
+            .map(|(id, _)| id)
+            .collect(),
+        true,
+        None,
+    ))
+}
+
+/// Esito della ricerca ibrida per la lista principale: gli id in ordine di
+/// pertinenza (lessicale FTS su titolo/descrizione/corpo/tag + semantico
+/// sopra soglia, fusi con RRF) e quali di questi vengono dalla semantica.
+#[derive(Debug, Default)]
+pub struct RicercaPerLista {
+    pub ordine: Vec<String>,
+    pub semantici: std::collections::HashSet<String>,
+}
+
+/// Ricerca della lista principale quando la ricerca semantica è attiva. Se
+/// il modello non è ancora caricato ne avvia il caricamento in background
+/// (come la palette) e intanto restituisce solo la parte lessicale: la lista
+/// si ricarica da sola all'evento di fine caricamento.
+pub fn ricerca_per_lista(
+    conn: &Connection,
+    vault_state: &crate::vault::VaultState,
+    rt_state: &EmbeddingsState,
+    query: &str,
+    alpha: f64,
+) -> Result<RicercaPerLista, PapErrore> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(RicercaPerLista::default());
+    }
+    let lex = cerca_lessicale(conn, q, POOL_SIZE)?;
+    let (sem, _, _) = cerca_semantica(conn, vault_state, rt_state, q, POOL_SIZE)?;
+    let ordine = rrf_fuse(&lex, &sem, alpha.clamp(0.0, 1.0), K_RRF)
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
+    Ok(RicercaPerLista {
+        ordine,
+        semantici: sem.into_iter().collect(),
+    })
+}
+
+/// Prompt più vicini alla query, con la distanza (L2 su vettori normalizzati:
+/// 0 = identici, ~1.41 = ortogonali). `Ok(vec![])` se il modello non è
+/// caricato.
+#[cfg(test)]
+pub(crate) fn cerca_semantica_con_distanze(
+    conn: &Connection,
+    rt_state: &EmbeddingsState,
+    query: &str,
+    k: usize,
+) -> Result<Vec<(String, f64)>, PapErrore> {
+    match compute_embedding_opt(rt_state, query)? {
+        Some(query_emb) => search_nearest(conn, &query_emb, k),
+        None => Ok(vec![]),
+    }
 }
 
 /// Reciprocal Rank Fusion pesata.

@@ -15,20 +15,9 @@
     disable as autostartDisable,
     isEnabled as autostartIsEnabled,
   } from "@tauri-apps/plugin-autostart";
-  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { onMount, onDestroy, untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { eseguiInstallaAggiornamento } from "./installa-aggiornamento-logic";
-  import {
-    EVENTO_CARICAMENTO_TERMINATO,
-    eseguiRipara,
-    eseguiRiprova,
-    formattaProgresso,
-    formattaQuando,
-    mostraErroreOperazione,
-    mostraRipara,
-    type ProgressDownload,
-    type StatoEmbeddings,
-  } from "./embeddings-stato-logic";
+  import RicercaSemanticaSezione from "./RicercaSemanticaSezione.svelte";
   import {
     importFallito,
     MESSAGGIO_IMPORT_ANNULLATO,
@@ -848,15 +837,6 @@
   }
 
   let prefsFull = $state<PreferenzeFull | null>(null);
-  let embStatus = $state<StatoEmbeddings | null>(null);
-  let embErrore = $state("");
-  let embOpInCorso = $state<"" | "download" | "init" | "riprova" | "ripara">(
-    "",
-  );
-  let embProgressDownload = $state<ProgressDownload | null>(null);
-  let embUnlistenDownload: UnlistenFn | null = null;
-  let embUnlistenCaricamento: UnlistenFn | null = null;
-  let modaleDistrutta = false;
 
   let auditCleanupGiorni = $state(365);
   let auditExportInCorso = $state(false);
@@ -1268,98 +1248,6 @@
     }
   }
 
-  async function caricaEmbStatus(): Promise<void> {
-    embErrore = "";
-    try {
-      embStatus = await invoke<StatoEmbeddings>("embeddings_status");
-    } catch (e) {
-      embErrore = String(e).replace(/^Error: /, "");
-    }
-  }
-
-  /**
-   * #767: a fine caricamento in background lo stato cambia («Caricato» o
-   * «Fallito») senza che l'utente faccia nulla: lo rileggiamo. Se c'è
-   * un'operazione in corso ci pensa lei a rileggerlo; l'eventuale errore
-   * mostrato resta, perché questa rilettura non è una nuova operazione.
-   */
-  async function aggiornaEmbStatusDaEvento(): Promise<void> {
-    if (embOpInCorso !== "") return;
-    try {
-      embStatus = await invoke<StatoEmbeddings>("embeddings_status");
-    } catch (e) {
-      // Resta lo stato precedente: la prossima apertura lo rilegge.
-      console.error("[impostazioni] embeddings_status dopo il caricamento", e);
-    }
-  }
-
-  async function scaricaModello(): Promise<void> {
-    embErrore = "";
-    embOpInCorso = "download";
-    try {
-      await invoke("embeddings_download");
-      await caricaEmbStatus();
-    } catch (e) {
-      embErrore = String(e).replace(/^Error: /, "");
-    } finally {
-      embOpInCorso = "";
-      embProgressDownload = null;
-    }
-  }
-
-  async function inizializzaModello(): Promise<void> {
-    embErrore = "";
-    embOpInCorso = "init";
-    try {
-      await invoke("embeddings_init");
-      await caricaEmbStatus();
-    } catch (e) {
-      const messaggio = String(e).replace(/^Error: /, "");
-      // #767: dopo un errore lo stato può essere diventato «fallito»:
-      // va riletto subito, così motivo e «Riprova» compaiono senza dover
-      // riaprire le Impostazioni. Se è fallito, il motivo è già nel suo
-      // blocco: l'errore generico lo nasconderebbe.
-      await caricaEmbStatus();
-      if (mostraErroreOperazione(embStatus)) embErrore = messaggio;
-    } finally {
-      embOpInCorso = "";
-    }
-  }
-
-  /// #767: «Riprova» dopo un fallimento — il backend azzera l'esito
-  /// persistito e rifà sonda + caricamento (fino a ~90 s nel caso peggiore).
-  async function riprovaModello(): Promise<void> {
-    embErrore = "";
-    embOpInCorso = "riprova";
-    const esito = await eseguiRiprova(() =>
-      invoke<StatoEmbeddings>("embeddings_riprova"),
-    );
-    if (esito.kind === "ok") {
-      embStatus = esito.stato;
-    } else {
-      embErrore = esito.messaggio;
-    }
-    embOpInCorso = "";
-  }
-
-  /// #767: «Ripara» — il backend verifica ogni file della cache, riscarica
-  /// solo quelli mancanti o danneggiati (con avanzamento) e rifà il caricamento.
-  async function riparaModello(): Promise<void> {
-    embErrore = "";
-    embOpInCorso = "ripara";
-    embProgressDownload = null;
-    const esito = await eseguiRipara(() =>
-      invoke<StatoEmbeddings>("embeddings_ripara"),
-    );
-    if (esito.kind === "ok") {
-      embStatus = esito.stato;
-    } else {
-      embErrore = esito.messaggio;
-    }
-    embOpInCorso = "";
-    embProgressDownload = null;
-  }
-
   async function aggiornaAlpha(nuovo: number): Promise<void> {
     if (!prefsFull) return;
     prefsFull = { ...prefsFull, ricerca_alpha: nuovo };
@@ -1370,16 +1258,13 @@
     }
   }
 
-  async function toggleRicercaSemantica(): Promise<void> {
+  async function aggiornaIdleUnload(secondi: number): Promise<void> {
     if (!prefsFull) return;
-    prefsFull = {
-      ...prefsFull,
-      ricerca_semantica_abilitata: !prefsFull.ricerca_semantica_abilitata,
-    };
+    prefsFull = { ...prefsFull, idle_unload_secondi: secondi };
     try {
       await invoke("preferenze_salva", { preferenze: prefsFull });
     } catch (e) {
-      console.error("[impostazioni] toggle ricerca", e);
+      console.error("[impostazioni] idle unload", e);
     }
   }
 
@@ -1464,12 +1349,6 @@
   });
 
   $effect(() => {
-    if (sezione === "embeddings" && embStatus === null) {
-      void caricaEmbStatus();
-    }
-  });
-
-  $effect(() => {
     if (sezione === "globali" && globaliLista === null) {
       void caricaGlobali();
     }
@@ -1532,32 +1411,8 @@
     syncOnChange(() => {
       syncState = syncGetState();
     });
-    void (async () => {
-      embUnlistenDownload = await listen<{
-        file: string;
-        bytes: number;
-        total: number | null;
-      }>("embeddings:download:progress", (e) => {
-        embProgressDownload = e.payload;
-      });
-      const unlistenCaricamento = await listen(EVENTO_CARICAMENTO_TERMINATO, () => {
-        void aggiornaEmbStatusDaEvento();
-      });
-      // Registrazione asincrona: se la modale è già chiusa, niente orfani.
-      if (modaleDistrutta) {
-        embUnlistenDownload?.();
-        unlistenCaricamento();
-      } else {
-        embUnlistenCaricamento = unlistenCaricamento;
-      }
-    })();
   });
 
-  onDestroy(() => {
-    modaleDistrutta = true;
-    embUnlistenDownload?.();
-    embUnlistenCaricamento?.();
-  });
 
   async function cambiaPassword(): Promise<void> {
     errorePassword = "";
@@ -2318,142 +2173,12 @@
         <h3>Provider AI</h3>
         <PannelloProviderConfig />
       {:else if sezione === "embeddings"}
-        <h3>Ricerca &amp; Embeddings</h3>
-        {#if embStatus === null && !embErrore}
-          <p class="hint">Caricamento stato modello…</p>
-        {:else}
-          {#if embErrore}
-            <p class="msg-err">{embErrore}</p>
-          {/if}
-          {#if embStatus}
-          <div class="campo">
-            <span class="campo-label">Stato modello (MiniLM)</span>
-            {#if embStatus.stato === "non_scaricato"}
-              <p class="hint">
-                Modello non scaricato. Path atteso:
-                <code>{embStatus.path_atteso}</code>
-              </p>
-              <button
-                type="button"
-                class="btn-primary"
-                onclick={scaricaModello}
-                disabled={embOpInCorso !== ""}
-              >
-                {embOpInCorso === "download"
-                  ? "Scarico…"
-                  : "Scarica modello"}
-              </button>
-              {#if embProgressDownload}
-                <p class="hint">{formattaProgresso(embProgressDownload)}</p>
-              {/if}
-            {:else if embStatus.stato === "pronto"}
-              <p class="hint">
-                Pronto ({embStatus.size_mb} MB) — non ancora
-                caricato in memoria.
-              </p>
-              <button
-                type="button"
-                class="btn-primary"
-                onclick={inizializzaModello}
-                disabled={embOpInCorso !== ""}
-              >
-                {embOpInCorso === "init"
-                  ? "Inizializzo…"
-                  : "Inizializza"}
-              </button>
-            {:else if embStatus.stato === "fallito"}
-              <p class="msg-err">
-                Ricerca semantica non disponibile: {embStatus.motivo}
-              </p>
-              <p class="hint">
-                La ricerca usa solo il testo esatto. Non riprovo da solo:
-                quando vuoi, premi «Riprova». Ultimo tentativo: {formattaQuando(
-                  embStatus.quando,
-                )}.
-              </p>
-              {#if mostraRipara(embStatus)}
-                <p class="hint">
-                  Un file del modello risulta danneggiato: «Ripara» riscarica
-                  solo i file guasti o mancanti, senza toccare gli altri.
-                </p>
-              {/if}
-              {#if embStatus.dettaglio}
-                <details class="sviluppo-elenco">
-                  <summary>Dettagli</summary>
-                  <pre class="emb-dettaglio">{embStatus.dettaglio}</pre>
-                </details>
-              {/if}
-              <button
-                type="button"
-                class="btn-primary"
-                onclick={riprovaModello}
-                disabled={embOpInCorso !== ""}
-              >
-                {embOpInCorso === "riprova" ? "Riprovo…" : "Riprova"}
-              </button>
-              {#if mostraRipara(embStatus)}
-                <button
-                  type="button"
-                  class="btn-primary"
-                  onclick={riparaModello}
-                  disabled={embOpInCorso !== ""}
-                >
-                  {embOpInCorso === "ripara" ? "Riparo…" : "Ripara"}
-                </button>
-                {#if embOpInCorso === "ripara" && embProgressDownload}
-                  <p class="hint">{formattaProgresso(embProgressDownload)}</p>
-                {/if}
-              {/if}
-            {:else}
-              <p class="hint">
-                Caricato in memoria (dim {embStatus.dimensione}).
-              </p>
-            {/if}
-          </div>
-          {/if}
-        {/if}
-
-        {#if prefsFull}
-          <div class="campo">
-            <label class="campo-row">
-              <span>Ricerca semantica abilitata</span>
-              <input
-                type="checkbox"
-                checked={prefsFull.ricerca_semantica_abilitata}
-                onchange={() => void toggleRicercaSemantica()}
-              />
-            </label>
-            <p class="hint">
-              Quando attiva, la ricerca usa anche embeddings
-              vettoriali (richiede modello inizializzato).
-            </p>
-          </div>
-          <div class="campo">
-            <span class="campo-label">
-              Hybrid alpha (lessicale ↔ semantico)
-              <strong class="num">
-                {prefsFull.ricerca_alpha.toFixed(2)}
-              </strong>
-            </span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
-              value={prefsFull.ricerca_alpha}
-              onchange={(e) =>
-                void aggiornaAlpha(
-                  parseFloat(
-                    (e.currentTarget as HTMLInputElement).value,
-                  ),
-                )}
-            />
-            <p class="hint">
-              0 = solo BM25 lessicale · 1 = solo coseno semantico ·
-              0.5 bilanciato.
-            </p>
-          </div>
-        {/if}
+        <RicercaSemanticaSezione
+          alpha={prefsFull?.ricerca_alpha ?? 0.5}
+          onAlpha={(v) => void aggiornaAlpha(v)}
+          idleSecondi={prefsFull?.idle_unload_secondi ?? 300}
+          onIdle={(v) => void aggiornaIdleUnload(v)}
+        />
       {:else if sezione === "audit"}
         <h3>{AUDIT_TITOLO}</h3>
         <p class="hint">{AUDIT_COSA}</p>
@@ -3188,16 +2913,6 @@
     color: var(--accent-team-on);
   }
 
-  .emb-dettaglio {
-    margin: 0.4rem 0;
-    padding: 0.5rem;
-    max-height: 12rem;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: var(--fs-xs);
-    user-select: text;
-  }
 
   .hint {
     margin: 0;
@@ -3315,13 +3030,6 @@
     margin-top: 4px;
   }
 
-  .campo-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    font-size: var(--fs-sm);
-  }
 
   .num-input {
     width: 80px;

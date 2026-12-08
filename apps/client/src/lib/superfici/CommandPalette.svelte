@@ -5,6 +5,7 @@
   import { Badge, Toast } from "$lib/components";
   import { estraiSegnaposti, compila, contaCompilati } from "$lib/template";
   import {
+    EVENTO_BACKFILL_TERMINATO,
     EVENTO_CARICAMENTO_TERMINATO,
     rigaMotivo,
     rilanciaRicercaDopoCaricamento,
@@ -169,6 +170,26 @@
       } else {
         unlisten = u;
       }
+    });
+    return () => {
+      annullato = true;
+      unlisten?.();
+    };
+  });
+
+  // A fine calcolo degli embedding i risultati per significato cambiano:
+  // la ricerca ibrida in corso si rifà da sola.
+  $effect(() => {
+    let unlisten: (() => void) | undefined;
+    let annullato = false;
+    listen(EVENTO_BACKFILL_TERMINATO, () => {
+      if (usaIbrida && query.trim().length > 0) {
+        clearTimeout(timeoutRicerca);
+        void cerca(query);
+      }
+    }).then((u) => {
+      if (annullato) u();
+      else unlisten = u;
     });
     return () => {
       annullato = true;

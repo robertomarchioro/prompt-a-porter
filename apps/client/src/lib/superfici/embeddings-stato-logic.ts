@@ -13,6 +13,7 @@
 export type StatoEmbeddings =
   | { stato: "non_scaricato"; model_id: string; path_atteso: string }
   | { stato: "pronto"; model_id: string; path: string; size_mb: number }
+  | { stato: "in_caricamento"; model_id: string }
   | { stato: "caricato"; model_id: string; dimensione: number }
   | {
       stato: "fallito";
@@ -73,6 +74,114 @@ export interface StatoRicercaPalette {
  */
 export function rilanciaRicercaDopoCaricamento(s: StatoRicercaPalette): boolean {
   return s.usaIbrida && s.modelloNonDisponibile && s.query.trim().length > 0;
+}
+
+/** Specchio di `ConteggioEmbeddings` in src-tauri/src/embeddings_backfill.rs. */
+export interface ConteggioEmbeddings {
+  /** Prompt presenti (non nel cestino). */
+  totale: number;
+  /** Di questi, quanti hanno già l'embedding. */
+  analizzati: number;
+  /** Un calcolo è in corso. */
+  in_corso: boolean;
+}
+
+/** Avanzamento del calcolo, con un {@link ConteggioEmbeddings} assoluto. */
+export const EVENTO_BACKFILL_PROGRESSO = "embeddings:backfill:progress";
+/** Fine del calcolo; il payload ha il campo `conteggio`. */
+export const EVENTO_BACKFILL_TERMINATO = "embeddings:backfill:terminato";
+
+/** Riga del contatore, es. «Prompt presenti: 40 · analizzati: 32». */
+export function testoConteggio(c: ConteggioEmbeddings): string {
+  return `Prompt presenti: ${c.totale} · analizzati: ${c.analizzati}`;
+}
+
+/**
+ * Stato di un passo della configurazione:
+ * - `bloccato`: il passo prima non è ancora a posto, il pulsante è spento;
+ * - `da_fare`: si può premere il pulsante;
+ * - `in_corso`: sta lavorando (pulsante spento, avanzamento a fianco);
+ * - `errore`: è fallito, servono «Riprova»/«Ripara»;
+ * - `fatto`: a posto, si passa al successivo.
+ */
+export type StatoPasso = "bloccato" | "da_fare" | "in_corso" | "errore" | "fatto";
+
+export interface PassiEmbeddings {
+  scarica: StatoPasso;
+  inizializza: StatoPasso;
+  calcola: StatoPasso;
+}
+
+/** Operazione lanciata dalla pagina e non ancora conclusa. */
+export type OperazioneEmbeddings =
+  | ""
+  | "download"
+  | "init"
+  | "riprova"
+  | "ripara"
+  | "calcola"
+  | "disattiva";
+
+/**
+ * I tre passi della ricerca semantica, ognuno sbloccato solo quando il
+ * precedente è `fatto`:
+ * 1. **Scarica** il modello;
+ * 2. **Inizializza**: carica il modello e attiva la ricerca semantica, che
+ *    da quel momento si ricarica da sola a ogni avvio (`attiva`). Un modello
+ *    attivo ma fuori memoria (a riposo dopo l'inattività) conta come fatto;
+ * 3. **Calcola embedding** dei prompt: fatto quando tutti i prompt presenti
+ *    sono analizzati.
+ */
+export function passiEmbeddings(
+  stato: StatoEmbeddings | null,
+  attiva: boolean,
+  conteggio: ConteggioEmbeddings | null,
+  op: OperazioneEmbeddings,
+): PassiEmbeddings {
+  const scaricato = stato !== null && stato.stato !== "non_scaricato";
+  const scarica: StatoPasso =
+    op === "download" ? "in_corso" : stato === null ? "bloccato" : scaricato ? "fatto" : "da_fare";
+
+  let inizializza: StatoPasso;
+  if (!scaricato || stato === null) inizializza = "bloccato";
+  else if (op === "init" || op === "riprova" || op === "ripara") inizializza = "in_corso";
+  else if (stato.stato === "fallito") inizializza = "errore";
+  else if (stato.stato === "caricato") inizializza = "fatto";
+  else if (stato.stato === "in_caricamento") inizializza = attiva ? "in_corso" : "da_fare";
+  else inizializza = attiva ? "fatto" : "da_fare";
+
+  let calcola: StatoPasso;
+  if (inizializza !== "fatto") calcola = "bloccato";
+  else if (conteggio === null) calcola = "bloccato";
+  else if (op === "calcola" || conteggio.in_corso) calcola = "in_corso";
+  else if (conteggio.analizzati >= conteggio.totale) calcola = "fatto";
+  else calcola = "da_fare";
+
+  return { scarica, inizializza, calcola };
+}
+
+/** La ricerca per significato è pronta: tutti e tre i passi sono fatti. */
+export function ricercaSemanticaPronta(p: PassiEmbeddings): boolean {
+  return p.scarica === "fatto" && p.inizializza === "fatto" && p.calcola === "fatto";
+}
+
+/** Riga di stato del passo «Inizializza». */
+export function descriviInizializza(stato: StatoEmbeddings | null, attiva: boolean): string {
+  if (stato === null) return "";
+  switch (stato.stato) {
+    case "non_scaricato":
+      return "Prima scarica il modello.";
+    case "caricato":
+      return "Modello in memoria: la ricerca semantica è attiva e si riattiva da sola a ogni avvio.";
+    case "in_caricamento":
+      return "Caricamento del modello in corso…";
+    case "fallito":
+      return `Il modello non si carica: ${stato.motivo}`;
+    case "pronto":
+      return attiva
+        ? "Attivo. Il modello è fuori memoria per inattività e si ricarica da solo alla prossima ricerca."
+        : "Modello scaricato, non ancora inizializzato.";
+  }
 }
 
 const TITOLO_NON_DISPONIBILE = "Modello di ricerca semantica non disponibile";
