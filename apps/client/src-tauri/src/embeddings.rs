@@ -927,13 +927,24 @@ fn scarica_e_aggiorna_stato_con(
 /// del comando). Se un download o un caricamento sono in corso rifiuta subito.
 #[tauri::command]
 pub async fn embeddings_ripara(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_bf = app.clone();
+    let esito = tauri::async_runtime::spawn_blocking(move || {
         let vault = app.state::<VaultState>();
         let rt_state = app.state::<EmbeddingsState>();
         ripara_cache(rt_state.inner(), vault.data_dir(), &emetti_progresso(&app))
     })
     .await
-    .map_err(|e| PapErrore::dominio("La riparazione del modello non è terminata.", e))?
+    .map_err(|e| PapErrore::dominio("La riparazione del modello non è terminata.", e))?;
+    avvia_backfill_se_caricato(&app_bf, &esito);
+    esito
+}
+
+/// Con il modello appena caricato, calcola in background gli embedding che
+/// mancano (vedi `embeddings_backfill::avvia_in_background`).
+fn avvia_backfill_se_caricato(app: &tauri::AppHandle, esito: &Result<EmbeddingsStato, PapErrore>) {
+    if matches!(esito, Ok(EmbeddingsStato::Caricato { .. })) {
+        crate::embeddings_backfill::avvia_in_background(app);
+    }
 }
 
 fn ripara_cache(
@@ -1259,7 +1270,8 @@ pub fn assicura_session_caricata(
 /// sincrono girerebbe sul thread principale.
 #[tauri::command]
 pub async fn embeddings_init(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_bf = app.clone();
+    let esito = tauri::async_runtime::spawn_blocking(move || {
         let vault = app.state::<VaultState>();
         let rt_state = app.state::<EmbeddingsState>();
         init_session_pure(rt_state.inner(), vault.inner())?;
@@ -1270,7 +1282,9 @@ pub async fn embeddings_init(app: tauri::AppHandle) -> Result<EmbeddingsStato, P
         })
     })
     .await
-    .map_err(|e| PapErrore::dominio("L'inizializzazione del modello non è terminata.", e))?
+    .map_err(|e| PapErrore::dominio("L'inizializzazione del modello non è terminata.", e))?;
+    avvia_backfill_se_caricato(&app_bf, &esito);
+    esito
 }
 
 /// «Riprova» (#767): azzera l'esito di fallimento persistito e l'eventuale
@@ -1282,13 +1296,16 @@ pub async fn embeddings_init(app: tauri::AppHandle) -> Result<EmbeddingsStato, P
 /// comando sincrono girerebbe sul thread principale, congelando la UI.
 #[tauri::command]
 pub async fn embeddings_riprova(app: tauri::AppHandle) -> Result<EmbeddingsStato, PapErrore> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_bf = app.clone();
+    let esito = tauri::async_runtime::spawn_blocking(move || {
         let vault = app.state::<VaultState>();
         let rt_state = app.state::<EmbeddingsState>();
         riprova_caricamento(rt_state.inner(), vault.data_dir())
     })
     .await
-    .map_err(|e| PapErrore::dominio("Il tentativo di caricamento del modello non è terminato.", e))?
+    .map_err(|e| PapErrore::dominio("Il tentativo di caricamento del modello non è terminato.", e))?;
+    avvia_backfill_se_caricato(&app_bf, &esito);
+    esito
 }
 
 fn riprova_caricamento(

@@ -101,6 +101,11 @@ static MIGRAZIONI: &[Migrazione] = &[
         nome: "provider_config_openrouter",
         sql: include_str!("../migrations/V018__provider_config_openrouter.sql"),
     },
+    Migrazione {
+        versione: 19,
+        nome: "embeddings_testo_completo",
+        sql: include_str!("../migrations/V019__embeddings_testo_completo.sql"),
+    },
 ];
 
 /// Crea la tabella di tracking se non esiste.
@@ -250,6 +255,29 @@ mod test {
     }
 
     #[test]
+    fn v019_azzera_gli_embedding_dei_prompt_e_tiene_quelli_dei_tag() {
+        crate::embeddings_store::registra_auto_extension();
+        let conn = Connection::open_in_memory().unwrap();
+        esegui_migrazioni(&conn).unwrap();
+        let emb = vec![0.1_f32; 384];
+        crate::embeddings_store::upsert_embedding(&conn, "p1", &emb).unwrap();
+        crate::embeddings_store::upsert_embedding(&conn, "p2", &emb).unwrap();
+        crate::embeddings_store::upsert_tag_embedding(&conn, "t1", &emb).unwrap();
+
+        // Rieseguo l'SQL di V019 su un vault che ha già degli embedding,
+        // come succede aggiornando l'app.
+        let v019 = MIGRAZIONI.iter().find(|m| m.versione == 19).unwrap();
+        conn.execute_batch(v019.sql).unwrap();
+
+        let conta = |tabella: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {tabella}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(conta("PromptsEmbeddings"), 0);
+        assert_eq!(conta("TagsEmbeddings"), 1);
+    }
+
+    #[test]
     fn v018_preserva_le_righe_esistenti() {
         crate::embeddings_store::registra_auto_extension();
         let conn = Connection::open_in_memory().unwrap();
@@ -284,10 +312,10 @@ mod test {
         let conn = Connection::open_in_memory().unwrap();
         let n = esegui_migrazioni(&conn).unwrap();
         assert!(
-            n >= 18,
-            "Tutte le migrazioni devono essere applicate (almeno 18)"
+            n >= 19,
+            "Tutte le migrazioni devono essere applicate (almeno 19)"
         );
-        assert_eq!(versione_corrente(&conn).unwrap(), 18);
+        assert_eq!(versione_corrente(&conn).unwrap(), 19);
     }
 
     #[test]
