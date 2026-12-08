@@ -128,7 +128,7 @@ tauri-plugin-dialog = "2"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # Benchmark harness per quality gate Step 10 (P95 ricerca ibrida < 100ms su
