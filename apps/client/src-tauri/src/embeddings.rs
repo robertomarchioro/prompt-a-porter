@@ -633,13 +633,16 @@ fn suggerimento_errore_windows(catena: &str) -> Option<&'static str> {
     let codice = codice_os_error(catena)?;
     if codice == 126 {
         // ERROR_MOD_NOT_FOUND: una DLL da cui onnxruntime.dll dipende non è
-        // presente — nei log raccolti finora (Windows Sandbox) è quasi
-        // sempre il Microsoft Visual C++ Redistributable, richiesto dai
-        // binari ufficiali di ONNX Runtime per Windows.
+        // presente. Le uniche dipendenze non di sistema dei binari ufficiali
+        // sono le 4 DLL del runtime Visual C++ (`DLL_RUNTIME_VC`), che dal
+        // fix #767 l'app installa accanto all'eseguibile: se mancano lo
+        // stesso, le ha tolte qualcuno (tipicamente un antivirus).
         Some(
-            "Manca una libreria di sistema richiesta da ONNX Runtime, tipicamente il \
-             Microsoft Visual C++ Redistributable 2015-2022 x64: installalo dal sito \
-             Microsoft e riprova.",
+            "Manca una libreria del runtime Microsoft Visual C++ richiesta da ONNX \
+             Runtime. L'app la installa accanto al proprio eseguibile: se è stata \
+             rimossa (per esempio da un antivirus) reinstalla l'app, oppure installa il \
+             Microsoft Visual C++ Redistributable 2015-2022 x64 dal sito Microsoft e \
+             riprova.",
         )
     } else if codice == 193 {
         // ERROR_BAD_EXE_FORMAT: il file non è un eseguibile/DLL valido per
@@ -671,6 +674,48 @@ fn codice_os_error(catena: &str) -> Option<u32> {
         .take_while(|c| c.is_ascii_digit())
         .collect();
     cifre.parse().ok()
+}
+
+/// DLL del runtime Visual C++ importate da `onnxruntime.dll` 1.23 (verificato
+/// con `objdump -p` sul binario ufficiale): sono le sue uniche dipendenze che
+/// non fanno parte di Windows. Il bundle Windows le installa accanto all'exe
+/// (#767, `tauri.windows.conf.json`).
+const DLL_RUNTIME_VC: [&str; 4] = [
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+];
+
+/// Dove si trova ciascuna DLL del runtime Visual C++: `app` (cartella
+/// dell'eseguibile, la prima che il loader di Windows guarda), `sistema`
+/// (System32) o `assente`. Va nel dettaglio dell'errore 126, così il log dice
+/// quale libreria manca invece di farlo indovinare. Pura e senza `cfg`:
+/// riceve le cartelle dal chiamante ed è testabile su ogni piattaforma.
+fn diagnosi_runtime_vc(dir_app: Option<&Path>, dir_sistema: Option<&Path>) -> String {
+    let presente = |dir: Option<&Path>, nome: &str| dir.is_some_and(|d| d.join(nome).is_file());
+    DLL_RUNTIME_VC
+        .iter()
+        .map(|nome| {
+            let dove = if presente(dir_app, nome) {
+                "app"
+            } else if presente(dir_sistema, nome) {
+                "sistema"
+            } else {
+                "assente"
+            };
+            format!("{nome}={dove}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// [`diagnosi_runtime_vc`] sulle cartelle reali del processo.
+fn diagnosi_runtime_vc_processo() -> String {
+    let exe = std::env::current_exe().ok();
+    let dir_app = exe.as_deref().and_then(Path::parent);
+    let dir_sistema = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"));
+    diagnosi_runtime_vc(dir_app, dir_sistema.as_deref())
 }
 
 /// Corpo generico del preflight `dlopen` + lookup simbolo, parametrizzato su
@@ -725,16 +770,18 @@ fn verifica_dlopen_generico(
         let libreria = libloading::Library::new(lib_path).map_err(|e| {
             let catena = catena_errore(&e);
             let mut messaggio = "Impossibile caricare la libreria nativa onnxruntime.".to_string();
+            let mut runtime_vc = String::new();
             if cfg!(windows) {
                 if let Some(suggerimento) = suggerimento_errore_windows(&catena) {
                     messaggio = format!("{messaggio} {suggerimento}");
                 }
+                runtime_vc = format!(", runtime Visual C++: {}", diagnosi_runtime_vc_processo());
             }
             PapErrore::dominio(
                 messaggio,
                 format!(
                     "preflight dlopen fallito — percorso: {}, dimensione: {dimensione} byte, \
-                     libreria: {nome_visibile}, errore di sistema: {catena}",
+                     libreria: {nome_visibile}, errore di sistema: {catena}{runtime_vc}",
                     lib_path.display()
                 ),
             )
@@ -2337,6 +2384,36 @@ mod test {
             suggerimento.contains("Visual C++ Redistributable"),
             "suggerimento inatteso: {suggerimento}"
         );
+    }
+
+    #[test]
+    fn diagnosi_runtime_vc_distingue_app_sistema_assente() {
+        let app = tempfile::tempdir().unwrap();
+        let sistema = tempfile::tempdir().unwrap();
+        std::fs::write(app.path().join("vcruntime140.dll"), b"x").unwrap();
+        // Presente in entrambe: vince la cartella dell'app, come per il loader.
+        std::fs::write(app.path().join("msvcp140.dll"), b"x").unwrap();
+        std::fs::write(sistema.path().join("msvcp140.dll"), b"x").unwrap();
+        std::fs::write(sistema.path().join("vcruntime140_1.dll"), b"x").unwrap();
+
+        let diagnosi = diagnosi_runtime_vc(Some(app.path()), Some(sistema.path()));
+
+        assert_eq!(
+            diagnosi,
+            "vcruntime140.dll=app, vcruntime140_1.dll=sistema, msvcp140.dll=app, \
+             msvcp140_1.dll=assente"
+        );
+    }
+
+    #[test]
+    fn diagnosi_runtime_vc_senza_cartelle_e_tutto_assente() {
+        // Una cartella omonima della DLL non conta come DLL presente.
+        let app = tempfile::tempdir().unwrap();
+        std::fs::create_dir(app.path().join("msvcp140_1.dll")).unwrap();
+
+        let diagnosi = diagnosi_runtime_vc(Some(app.path()), None);
+
+        assert_eq!(diagnosi.matches("=assente").count(), 4, "{diagnosi}");
     }
 
     #[test]
