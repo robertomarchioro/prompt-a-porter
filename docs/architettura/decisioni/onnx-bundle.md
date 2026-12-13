@@ -25,6 +25,8 @@ Il delta with-ort era previsto via secondo binario, ma `ort` 2.x rc.9, rc.10 e r
 >
 > La feature `api-23` (invece della default `api-24`) evita il modulo VitisAI introdotto in ONNX Runtime 1.24 che genera il bug compile. Verificato in branch `feat/fase-3`. Step 1 di Fase 3 sbloccato.
 
+> **Update 2026-12-13 — `ort` 2.0.0-rc.15 (#704)**: si resta su `api-23` e sul runtime ONNX Runtime 1.23 scaricato a runtime (rc.15 rifiuta solo un runtime con versione minore più bassa di quella della feature `api-*`). Da rc.14 `Session::builder` vuole un `Environment` esplicito, e `ort` ne ammette **uno solo per processo**: dopo il primo `ort::init().build()` ogni altro tentativo fallisce, anche se il primo ambiente è già stato rilasciato. Il client crea quindi un solo ambiente e lo riusa a ogni caricamento (`ambiente_ort` in `embeddings.rs`); il test e2e col modello vero copre la ricarica nello stesso processo. Restano valide le difese di #586/#589: un `dlopen` fallito in `ort` è ancora un panic e la `Library` resta in uno `static` mai scaricato.
+
 ## Misurazioni
 
 ### Baseline empirico (Linux x86_64)

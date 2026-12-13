@@ -1,6 +1,6 @@
 //! Diagnostica dei panic — issue #586.
 //!
-//! `ort` 2.0.0-rc.13 chiama `.expect("Failed to load ONNX Runtime dylib")`
+//! `ort` (fino a 2.0.0-rc.15) chiama `.expect("Failed to load ONNX Runtime dylib")`
 //! internamente in `load_dynamic::init` per qualunque fallimento di `dlopen`
 //! della libreria nativa onnxruntime: quel fallimento diventa un **panic**
 //! dentro la crate, non un `Result` che possiamo intercettare. Con

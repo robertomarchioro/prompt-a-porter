@@ -72,7 +72,7 @@ regex = "1"
 # rimasta indietro. Non cambia la versione effettivamente compilata, solo la
 # dichiarazione, per non far credere a chi legge il file che sia ancora
 # rc.12.
-ort = { version = "2.0.0-rc.13", default-features = false, features = ["load-dynamic", "api-23", "ndarray"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-23", "ndarray"] }
 ndarray = "0.17"
 # HTTP client per scaricare il modello ONNX da HuggingFace al primo uso.
 # Feature tls-rustls (no openssl, build più portabile in CI).
@@ -102,7 +102,7 @@ sha2 = "0.11"
 # (vedi `stage_lib_verificata` in embeddings.rs).
 tempfile = "3"
 # Fix #586: preflight esplicito del `dlopen` di libonnxruntime PRIMA di
-# `ort::Session::builder()`. `ort` 2.0.0-rc.13 chiama al suo interno
+# `ort::Session::builder()`. `ort` (fino a 2.0.0-rc.15, verificato sul sorgente) chiama al suo interno
 # `load_dynamic::init(&path).expect(...)`: qualunque fallimento di `dlopen`
 # diventa un panic dentro la crate (SIGABRT con `panic = "abort"`), non un
 # `Result` intercettabile. Già presente come dipendenza transitiva di `ort`

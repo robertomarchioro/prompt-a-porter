@@ -575,7 +575,7 @@ const SIMBOLO_ORT_API_BASE: &[u8] = b"OrtGetApiBase\0";
 /// `dlopen` interno, che la copia privata di libonnxruntime sia
 /// effettivamente caricabile e esponga `OrtGetApiBase`.
 ///
-/// Perché: `ort` 2.0.0-rc.13 chiama `load_dynamic::init(&path).expect(...)`
+/// Perché: `ort` (fino a 2.0.0-rc.15) chiama `load_dynamic::init(&path).expect(...)`
 /// internamente — qualunque fallimento di `dlopen` (file non valido per la
 /// piattaforma, dipendenze di sistema mancanti, permessi, ecc.) diventa un
 /// **panic** dentro la crate, non un `Result` intercettabile. Con
@@ -753,7 +753,7 @@ fn verifica_dlopen_generico(
     //
     // SAFETY (fix HIGH, review post-merge PR #589): questa giustificazione
     // copriva solo la provenienza dei byte, non la sicurezza del DOPPIO
-    // caricamento. `ort` 2.0.0-rc.13 tiene la propria `Library` viva in uno
+    // caricamento. `ort` (fino a 2.0.0-rc.15) tiene la propria `Library` viva in uno
     // `static OnceLock` per tutta la vita del processo (mai scaricata). Se
     // qui lasciassimo `libreria` uscire di scope normalmente, `Drop`
     // chiamerebbe `dlclose` e il `dlopen` di `ort` subito dopo, sullo STESSO
@@ -1161,11 +1161,11 @@ impl CaricamentoPreparato {
         preflight_dlopen(&self.lib_privata_path)?;
 
         // #767: i log di ONNX Runtime (warning/errori del loader, dei kernel,
-        // del grafo) finiscono in `pap.log`. Va fatto PRIMA di creare
-        // l'ambiente, cioè prima di `Session::builder()`.
-        installa_log_ort();
+        // del grafo) finiscono in `pap.log`: il logger si aggancia
+        // all'ambiente con cui si costruisce la sessione.
+        let ambiente = ambiente_ort()?;
 
-        let session = Session::builder()
+        let session = Session::builder(&ambiente)
             .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?
             .with_log_level(ort::logging::LogLevel::Warning)
             .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?
@@ -1199,18 +1199,27 @@ fn inoltra_log_ort(livello: ort::logging::LogLevel, categoria: &str, id: &str, p
     }
 }
 
-/// Registra l'inoltro dei log di ONNX Runtime una sola volta per processo
-/// (l'ambiente di `ort` è unico: un secondo `commit` non avrebbe effetto).
-fn installa_log_ort() {
-    static UNA_VOLTA: std::sync::Once = std::sync::Once::new();
-    UNA_VOLTA.call_once(|| {
-        let registrato = ort::init()
-            .with_logger(std::sync::Arc::new(inoltra_log_ort))
-            .commit();
-        if !registrato {
-            log::warn!("embeddings: ambiente ONNX Runtime già configurato, log di ORT non inoltrati");
-        }
-    });
+/// Ambiente ONNX Runtime del processo, con l'inoltro dei log verso `pap.log`.
+///
+/// Da `ort` 2.0.0-rc.14 l'ambiente va costruito e passato a
+/// `Session::builder`, e `ort` ne ammette **uno solo per processo**: dopo il
+/// primo `build()` ogni altro tentativo fallisce, anche se il primo ambiente
+/// è già stato rilasciato (#704). Lo si crea quindi una volta e lo si
+/// conserva, così il ricaricamento dopo lo scarico per inattività o dopo
+/// «Ripara» riusa lo stesso ambiente. Il `Mutex` serializza il primo
+/// `build()` anche se due caricamenti partissero insieme.
+fn ambiente_ort() -> Result<ort::environment::Environment, PapErrore> {
+    static AMBIENTE: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+    let mut guard = AMBIENTE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(ambiente) = guard.as_ref() {
+        return Ok(ambiente.clone());
+    }
+    let ambiente = ort::init()
+        .with_logger(std::sync::Arc::new(inoltra_log_ort))
+        .build()
+        .map_err(|e| PapErrore::dominio("Inizializzazione del modello di embedding non riuscita.", e))?;
+    *guard = Some(ambiente.clone());
+    Ok(ambiente)
 }
 
 /// Installa un modello appena caricato nello state condiviso.
