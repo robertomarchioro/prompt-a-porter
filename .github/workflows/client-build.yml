@@ -109,7 +109,7 @@ jobs:
       # Usa l'action ufficiale taiki-e per fetch del binario pre-compilato
       # (no compile, ~5 sec invece dei ~3 minuti di cargo install).
       - name: Installa cargo-llvm-cov
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-llvm-cov
 
