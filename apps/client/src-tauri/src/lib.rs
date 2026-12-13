@@ -313,7 +313,7 @@ fn copia_dir_ricorsiva(src: &std::path::Path, dst: &std::path::Path) -> std::io:
 
 pub fn run() {
     // Fix #586 — il PRIMA POSSIBILE, prima di ogni plugin/setup Tauri:
-    // installa l'hook di panic globale. Motivazione: `ort` 2.0.0-rc.13
+    // installa l'hook di panic globale. Motivazione: `ort` (fino a 2.0.0-rc.15)
     // chiama `.expect(...)` internamente su un fallimento di `dlopen` di
     // libonnxruntime — un panic dentro la crate, non un `Result` — e con
     // `panic = "abort"` (profilo release) l'hook di panic di default scrive

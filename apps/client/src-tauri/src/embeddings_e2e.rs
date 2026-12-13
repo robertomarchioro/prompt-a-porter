@@ -191,4 +191,20 @@ fn ricerca_semantica_con_il_modello_vero() {
     }
     let fuori_tema = lista("previsioni del tempo per domani");
     assert!(fuori_tema.is_empty(), "query fuori tema: {:?}", fuori_tema.iter().map(|c| &c.titolo).collect::<Vec<_>>());
+
+    // 6. Ricarica nello stesso processo, come dopo lo scarico per
+    //    inattività o «Ripara» (#704): con `ort` ≥ rc.14 un secondo ambiente
+    //    ONNX Runtime nello stesso processo è vietato, quindi il secondo
+    //    caricamento deve riusare il primo invece di fallire.
+    drop(rt);
+    let rt = EmbeddingsState::new();
+    let ricaricato = crate::embeddings::carica_modello_da_disco(&dir).expect("secondo caricamento nello stesso processo");
+    crate::embeddings::installa_modello(&rt, ricaricato);
+    let (query, atteso) = RICERCHE[0];
+    let r = vault
+        .with_conn(|conn| crate::ricerca_ibrida::ricerca_per_lista(conn, &vault, &rt, query, 0.5))
+        .unwrap();
+    let primo = r.ordine.first().map(|id| titolo_di(id));
+    eprintln!("\ndopo la ricarica «{query}» → {primo:?}");
+    assert_eq!(primo, Some(atteso), "ricerca dopo la ricarica");
 }
