@@ -1,5 +1,15 @@
 # Changelog — Prompt a Porter
 
+## v0.8.65 — Fodera di sicurezza (2026-12-13)
+
+> Release di sicurezza: chiude cinque vulnerabilità nelle librerie usate dall'app e dal server di sincronizzazione, e aggiorna il motore della ricerca semantica alla versione che corregge diversi difetti di memoria. Nessun cambiamento visibile.
+
+### Sicurezza
+
+- **Lettura dei dati JSON più robusta** (#783): la libreria che legge i dati JSON nell'app aveva due vulnerabilità: un JSON costruito apposta poteva saltare un controllo di validità o esaurire la memoria dello stack e far chiudere l'app. Aggiornata alla versione corretta.
+- **Server di sincronizzazione protetto da richieste costruite apposta** (#785): il server `papsync` usava una versione di Go con due vulnerabilità nella gestione delle richieste HTTP, che permettevano a un client di fargli consumare troppa memoria o CPU. Passa a Go 1.26.12, e la libreria di rete aggiuntiva alla versione che chiude una terza vulnerabilità.
+- **Motore della ricerca semantica aggiornato** (#786): la libreria che esegue il modello di ricerca semantica passa alla versione che corregge oltre 30 difetti di memoria, tra cui perdite di memoria. Il runtime scaricato resta lo stesso, quindi non devi riscaricare nulla, e la ricerca continua a funzionare anche quando il modello viene scaricato dalla memoria e ricaricato.
+
 ## v0.8.64 — La prova sul manichino (2026-12-08)
 
 > La ricerca semantica funziona anche nella lista principale, trova solo i prompt pertinenti e resta attiva fra un avvio e l'altro. La configurazione nelle Impostazioni è divisa in tre passi chiari. Questa volta è stata provata con il modello vero prima del rilascio.
