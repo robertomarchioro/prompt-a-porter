@@ -1,5 +1,5 @@
 {
-  "aggiornato_a": "2026-12-15",
+  "aggiornato_a": "2026-12-21",
   "fonte": "https://models.dev/api.json",
   "modelli": [
     {
@@ -8,7 +8,7 @@
       "etichetta": "Claude Fable 5",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 10,
@@ -21,7 +21,7 @@
       "etichetta": "Claude Fable 5.1",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 10,
@@ -34,7 +34,7 @@
       "etichetta": "Claude Fable 5.2",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 8,
@@ -47,7 +47,7 @@
       "etichetta": "Claude Haiku 4.5 (latest)",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 200000,
       "prezzo": {
         "input": 1,
@@ -60,7 +60,7 @@
       "etichetta": "Claude Haiku 5.5",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 0.1,
@@ -86,7 +86,7 @@
       "etichetta": "Claude Opus 4.5 (latest)",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 200000,
       "prezzo": {
         "input": 5,
@@ -99,7 +99,7 @@
       "etichetta": "Claude Opus 4.6",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 5,
@@ -112,7 +112,7 @@
       "etichetta": "Claude Opus 4.7",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 5,
@@ -125,7 +125,7 @@
       "etichetta": "Claude Opus 4.8",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 5,
@@ -138,7 +138,7 @@
       "etichetta": "Claude Opus 5",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 5,
@@ -151,7 +151,7 @@
       "etichetta": "Claude Opus 5.5",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 4,
@@ -177,7 +177,7 @@
       "etichetta": "Claude Sonnet 4.6",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 3,
@@ -190,7 +190,7 @@
       "etichetta": "Claude Sonnet 5",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 2,
@@ -203,7 +203,7 @@
       "etichetta": "Claude Sonnet 5.5",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1000000,
       "prezzo": {
         "input": 2,
@@ -216,7 +216,7 @@
       "etichetta": "Gemini 2.5 Flash",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 0.3,
@@ -229,7 +229,7 @@
       "etichetta": "Gemini 2.5 Flash-Lite",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 0.1,
@@ -242,11 +242,11 @@
       "etichetta": "Gemini 2.5 Pro",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
-        "input": 0.75,
-        "output": 3.75
+        "input": 1.5,
+        "output": 7.5
       }
     },
     {
@@ -268,7 +268,7 @@
       "etichetta": "Gemini 3.1 Flash Lite",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 0.25,
@@ -281,7 +281,7 @@
       "etichetta": "Gemini 3.1 Pro Preview",
       "obsoleto": false,
       "anteprima": true,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 2,
@@ -294,7 +294,7 @@
       "etichetta": "Gemini 3.5 Flash",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 1.5,
@@ -307,7 +307,7 @@
       "etichetta": "Gemini 3.5 Flash Lite",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 0.3,
@@ -320,11 +320,11 @@
       "etichetta": "Gemini 3.6 Flash",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
-        "input": 0.75,
-        "output": 3.75
+        "input": 1.5,
+        "output": 7.5
       }
     },
     {
@@ -333,11 +333,11 @@
       "etichetta": "Gemini 3.7 Flash",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
-        "input": 0.75,
-        "output": 3.75
+        "input": 1.5,
+        "output": 7.5
       }
     },
     {
@@ -346,11 +346,11 @@
       "etichetta": "Gemini 3.8 Flash",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
-        "input": 0.75,
-        "output": 3.75
+        "input": 1.5,
+        "output": 7.5
       }
     },
     {
@@ -359,7 +359,7 @@
       "etichetta": "Gemini 4 Argon",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 4,
@@ -372,7 +372,7 @@
       "etichetta": "Gemini 4 Carbon",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 4,
@@ -385,7 +385,7 @@
       "etichetta": "Gemini 4 Hydrogen",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 1.5,
@@ -398,7 +398,7 @@
       "etichetta": "Gemini 4 Neon",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 3,
@@ -411,11 +411,11 @@
       "etichetta": "Gemini Flash Latest",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
-        "input": 0.75,
-        "output": 3.75
+        "input": 1.5,
+        "output": 7.5
       }
     },
     {
@@ -424,11 +424,24 @@
       "etichetta": "Gemini Flash-Lite Latest",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 0.3,
         "output": 2.5
+      }
+    },
+    {
+      "id": "gemini-helium",
+      "provider": "gemini",
+      "etichetta": "Gemini Helium",
+      "obsoleto": false,
+      "anteprima": false,
+      "visto_il": "2026-12-21",
+      "contesto": 1048576,
+      "prezzo": {
+        "input": 1.5,
+        "output": 7.5
       }
     },
     {
@@ -437,7 +450,7 @@
       "etichetta": "Gemini Pro Latest",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1048576,
       "prezzo": {
         "input": 2,
@@ -450,7 +463,7 @@
       "etichetta": "GPT-4.1",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1047576,
       "prezzo": {
         "input": 2,
@@ -463,7 +476,7 @@
       "etichetta": "GPT-4.1 mini",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1047576,
       "prezzo": {
         "input": 0.4,
@@ -528,7 +541,7 @@
       "etichetta": "GPT-5.1",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 400000,
       "prezzo": {
         "input": 1.25,
@@ -541,7 +554,7 @@
       "etichetta": "GPT-5.2",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 400000,
       "prezzo": {
         "input": 1.75,
@@ -554,7 +567,7 @@
       "etichetta": "GPT-5.4",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 2.5,
@@ -567,7 +580,7 @@
       "etichetta": "GPT-5.4 mini",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 400000,
       "prezzo": {
         "input": 0.75,
@@ -580,7 +593,7 @@
       "etichetta": "GPT-5.4 nano",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 400000,
       "prezzo": {
         "input": 0.2,
@@ -593,7 +606,7 @@
       "etichetta": "GPT-5.5",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 5,
@@ -606,7 +619,7 @@
       "etichetta": "GPT-5.6",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 5,
@@ -619,7 +632,7 @@
       "etichetta": "GPT-5.6 Luna",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 0.2,
@@ -632,7 +645,7 @@
       "etichetta": "GPT-5.6 Sol",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 5,
@@ -645,7 +658,7 @@
       "etichetta": "GPT-5.6 Terra",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 2,
@@ -658,7 +671,7 @@
       "etichetta": "GPT-6 Astra",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 10,
@@ -671,7 +684,7 @@
       "etichetta": "GPT-6 Astra Healthcare",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 10,
@@ -684,7 +697,7 @@
       "etichetta": "GPT-6 Luna",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 0.1,
@@ -697,7 +710,7 @@
       "etichetta": "GPT-6 Luna Healthcare",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 0.1,
@@ -710,7 +723,7 @@
       "etichetta": "GPT-6 Sol",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 2,
@@ -723,7 +736,7 @@
       "etichetta": "GPT-6.1 Sol",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 2,
@@ -736,7 +749,7 @@
       "etichetta": "GPT-6.1 Sol Healthcare",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 2,
@@ -749,7 +762,7 @@
       "etichetta": "GPT-6.1 Terra",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 1,
@@ -762,7 +775,7 @@
       "etichetta": "GPT-6.1 Terra Healthcare",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 1,
@@ -775,7 +788,7 @@
       "etichetta": "GPT-6.2 Astra",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 8,
@@ -788,7 +801,7 @@
       "etichetta": "GPT-6.2 Astra Healthcare",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 8,
@@ -801,7 +814,7 @@
       "etichetta": "GPT-6.2 Sol",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 2,
@@ -814,7 +827,7 @@
       "etichetta": "GPT-6.2 Sol Healthcare",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 2,
@@ -827,7 +840,7 @@
       "etichetta": "GPT-6.3 Astra",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 8,
@@ -840,7 +853,7 @@
       "etichetta": "GPT-6.3 Astra Healthcare",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 8,
@@ -853,7 +866,7 @@
       "etichetta": "Daybreak Blue",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 1050000,
       "prezzo": {
         "input": 5,
@@ -866,7 +879,7 @@
       "etichetta": "Daybreak Red",
       "obsoleto": false,
       "anteprima": false,
-      "visto_il": "2026-12-15",
+      "visto_il": "2026-12-21",
       "contesto": 400000,
       "prezzo": {
         "input": 12.5,
