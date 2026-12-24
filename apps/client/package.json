@@ -43,21 +43,21 @@
     "dompurify": "^3.5.1",
     "driver.js": "^1.14.0",
     "lucide-svelte": "^1.0.1",
-    "marked": "^18.4.1",
+    "marked": "^18.4.2",
     "paneforge": "^1.0.2"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@testing-library/svelte": "^5.4.2",
     "@vitest/coverage-v8": "5.1.2",
-    "jsdom": "^31.1.0",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.7.9",
+    "jsdom": "^31.3.0",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
     "tslib": "^2.9.1",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
