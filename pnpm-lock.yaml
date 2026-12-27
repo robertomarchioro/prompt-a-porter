@@ -71,8 +71,8 @@ importers:
         specifier: ^6.0.0
         version: 6.0.2
       diff:
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.1
+        version: 10.0.1
       diff2html:
         specifier: ^3
         version: 3.8.17
@@ -1542,6 +1542,9 @@ packages:
   diff2html@3.8.17:
     resolution: {integrity: sha512-rXokWotqN7fc8vOL/myy8NI3tDd9uOoyHPHUlC+CwUWaSVODB6WMG9yuk90X8tN1dkrNuOv2PnzvC3yaZWXlqQ==}
     engines: {node: '>=12'}
+
+  diff@10.0.1:
+    resolution: {integrity: sha512-fWUzbsVHDNoW/++dd0s3nrRiidk2uU12VJYV+km5D1KrDmYeBytG2aNcdHQqB/M2dHGBtrKAV2/sFVCvk1392w==}
 
   diff@9.0.0:
     resolution: {integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==}
@@ -3354,7 +3357,7 @@ snapshots:
 
   '@types/diff@8.0.0':
     dependencies:
-      diff: 9.0.0
+      diff: 10.0.1
 
   '@types/estree@1.0.11': {}
 
@@ -3708,6 +3711,8 @@ snapshots:
       diff: 9.0.0
     optionalDependencies:
       highlight.js: 11.12.0
+
+  diff@10.0.1: {}
 
   diff@9.0.0: {}
 
